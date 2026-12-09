@@ -17,7 +17,8 @@ except ImportError:
     install()
 
 from ai_boardroom.orchestrator import DiscussionWorker, SummaryWorker
-from ai_boardroom.session_log import atomic_write, build_tracking_html, build_summary_report, load_session_report
+from ai_boardroom.session_log import (atomic_write, build_tracking_html, build_summary_report,
+                                     extract_application_task, extract_plan_review, load_history_views, load_session_report)
 
 RAW_CALL = DiscussionWorker._raw_call
 
@@ -66,6 +67,131 @@ class BoardroomTests(unittest.TestCase):
         self.assertNotIn("cancellation", self.worker.decisions[0])
         self.assertIn("Eleştirmen: D1 iptal edilmedi", self.worker.meta_warnings[-1])
         self.assertEqual([a["id"] for a in self.worker.decision_assessments()], ["D1", "D2"])
+
+    def test_revision_preserves_source_and_opinion_without_transferring_votes(self):
+        worker = self.worker
+        worker._apply_meta({"karar": ["Sunucuda sakla"], "gorus": ["D1 | sunucu | paylaşım"],
+                            "destek": ["D1 | paylaşım"]}, "Mimar", 1, "M1")
+        worker._apply_meta({"guncelle": ["D1 | Dosyaya kaydet | düşük maliyet"]}, "Eleştirmen", 1)
+        self.assertEqual([d["id"] for d in worker.decisions], ["D1"])
+        context = "Eski önerimi güncelliyorum.\n### ---META---\nGÜNCELLE: D1 | Dosyaya kaydet | düşük maliyet\nGÖRÜŞ: D2 | dosya | düşük maliyet"
+        visible, meta = worker._parse_meta_block(context)
+        self.assertEqual(visible, "Eski önerimi güncelliyorum.")
+        worker._apply_meta(meta, "Mimar", 1, "M2")
+        self.assertEqual(worker.decisions[0]["replaced_by"], "D2")
+        self.assertEqual(worker.decisions[1]["message_id"], "M2")
+        self.assertTrue(worker.opinions[-1]["changed"])
+        self.assertNotIn("Sunucuda sakla", worker._format_decisions())
+        self.assertEqual([a["id"] for a in worker.decision_assessments()], ["D2"])
+        self.assertEqual(worker.decision_assessments()[0]["supporters"], [])
+        self.assertEqual([v["decision_id"] for v in worker.votes], ["D1"])
+        worker.submit_user_message("GÜNCELLE: D2 | Yalnızca yerel JSON kullan | çevrimdışı kullanım")
+        saved = self.data()
+        self.assertEqual(saved["decisions"][2]["replaces"], "D2")
+        self.assertEqual(saved["decisions"][2]["proposer"], "Sen")
+        restored = DiscussionWorker(worker.project, worker.personas, worker.rounds, {}, queue.Queue())
+        restored.restore_round(saved, "onceki-oturum")
+        self.assertEqual(restored.decisions, worker.decisions)
+        self.assertIn("D2 → D3", restored._format_decision_updates())
+        self.assertEqual([a["id"] for a in restored.decision_assessments()], ["D3"])
+
+    def test_grouped_votes_require_reason_and_known_active_ids(self):
+        self.worker._apply_meta({"karar": ["Yerel veri", "Küçük pilot"]}, "Mimar", 1)
+        _, meta = self.worker._parse_meta_block("Not.\n### ---META---\nDESTEK: D1, D2\nDESTEK: D2, #D1, D2, D99 | Uygulanabilir")
+        self.worker._apply_meta(meta, "Eleştirmen", 1)
+        self.assertEqual([vote["decision_id"] for vote in self.worker.votes], ["D2", "D1"])
+        self.assertEqual(len(self.worker.meta_warnings), 2)
+
+    def test_reasonless_update_preserves_proposal_and_votes_until_authorized_revision(self):
+        worker = self.worker
+        worker._apply_meta({"karar": ["İmlayı model düzeltsin"], "destek": ["D1 | kapsam"]}, "Mimar", 1)
+        worker._apply_meta({"destek": ["D1 | uygun"]}, "Eleştirmen", 1)
+        self.assertTrue(worker.decision_assessments()[0]["consensus"])
+        _, meta = worker._parse_meta_block("İmlayı sunucu düzeltebilir.\n---META---\n"
+                                           "GÜNCELLE: D1 | İmlayı sunucu düzeltsin")
+        worker._apply_meta(meta, "Eleştirmen", 1, "M1")
+        self.assertTrue(worker.decision_assessments()[0]["consensus"])
+        worker._apply_meta(meta, "Mimar", 1, "M2")
+        worker.checkpoint()
+        saved = self.data()
+        self.assertEqual(saved["decisions"][0]["pending_updates"][0]["message_id"], "M2")
+        self.assertEqual(saved["decisions"][0]["durum"], "AKTİF")
+        self.assertFalse(saved["assessments"][0]["consensus"])
+        self.assertIn("gerekçesiz değişiklik", worker.evidence_report(include_technical_warnings=False))
+        self.assertIn("Yeniden inceleme bekliyor", build_tracking_html(saved))
+        worker.submit_user_message("GÜNCELLE: D1 | İmlayı sunucu düzeltsin | Model maliyetini azaltır")
+        self.assertEqual(worker.decisions[0]["replaced_by"], "D2")
+        self.assertEqual(worker.decision_assessments()[0]["supporters"], [])
+
+    def test_later_user_intervention_reopens_combined_proposal_without_overwriting_it(self):
+        worker = self.worker
+        worker._record({"speaker": "Mimar", "round": 1, "text": "Metin kart ve bağlantı öneriyorum."})
+        worker._apply_meta({"karar": ["Metin kart ve bağlantı"], "destek": ["D1 | uygun"]}, "Mimar", 1, "M1")
+        worker._apply_meta({"destek": ["D1 | uygun"]}, "Eleştirmen", 1)
+        worker.submit_user_message("Bağlantı yerine metin kopyalama ile paylaşın.")
+        _, meta = worker._parse_meta_block("Kart kalsın.\n---META---\n"
+                                           "YENİDEN_AÇ: D1 | M1 | Bu kaynak katılımcı mesajı.\n"
+                                           "YENİDEN_AÇ: D1 | M2 | Bağlantı yerine metin isteniyor.")
+        worker._apply_meta(meta, "Eleştirmen", 1, "M3")
+        self.assertEqual(worker.decisions[0]["ozet"], "Metin kart ve bağlantı")
+        self.assertEqual([item["reference"] for item in worker.decisions[0]["user_conflicts"]], ["M2"])
+        self.assertFalse(worker.decision_assessments()[0]["consensus"])
+        self.assertEqual(len(worker.votes), 2)
+        self.assertIn("yeniden inceleme bekliyor", worker._format_decisions())
+        self.assertIn("M2 ile olası çelişki", worker.evidence_report(include_technical_warnings=False))
+        worker.completed_rounds = worker.rounds
+
+        def respond(provider, model, prompt, key):
+            self.assertIn("M2 ile olası çelişki", prompt)
+            self.assertNotIn('"guncel_oneriler"', prompt)
+            self.assertNotIn('"destek_gerekceleri"', prompt)
+            return "Metin kartı kopyalanabilir yapın."
+
+        worker._call_provider_with_retry = respond
+        report, _, _ = worker.synthesize()
+        self.assertIn("Kayıtlardan doğrulanmış uzlaşı YOK", report)
+
+    def test_moderator_receives_early_requirements_without_raw_warnings_and_reviews_clean_task(self):
+        worker = self.worker
+        worker.project = "Bir teslim planı oluşturun.\n- Çevrimdışı çalışsın.\n- Son kullanıcı ortamını seçin."
+        worker.submit_user_message("Tek kişi kullanacak.")
+        worker.submit_user_message("Kayda ne zaman geçilir?", question=True)
+        worker.completed_rounds = worker.rounds
+        worker.meta_warnings.append("HAM TEKNİK UYARI")
+        task = "## Kullan\nYerel defter kullanın.\n## Yap\nTek kişi kayıt girsin.\n## Yapma\nSunucu eklemeyin.\n## Doğrula\nKayıt ekleyin."
+        prompts = []
+
+        def respond(provider, model, prompt, key):
+            prompts.append(prompt)
+            return (task + "\n---PLAN-KONTROL---\nKAPSAM: K0 | KARSILANDI | Kullan | Yerel defter kullanın.\n"
+                    "KAPSAM: K1 | KARSILANDI | Doğrula | İnternet kesildiğinde kayıt ekleyin.\n"
+                    "KAPSAM: K2 | ACIK | İlk teslim ortamı seçilmeli.\n"
+                    "KAPSAM: M1 | KARSILANDI | Yap | Tek kişi kayıt girsin.")
+
+        worker._call_provider_with_retry = respond
+        report, _, _ = worker.synthesize()
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("[K1] Çevrimdışı çalışsın.", prompts[0])
+        self.assertIn("'Kullanıcıya gösterilecek uygulama görevi:' gibi bir giriş etiketi yazma", prompts[0])
+        self.assertLess(prompts[0].index("Tek kişi kullanacak."), prompts[0].index("Güncel çalışma durumu"))
+        self.assertNotIn("HAM TEKNİK UYARI", prompts[0])
+        self.assertIn("HAM TEKNİK UYARI", report)
+        clean = "> Kullanıcı kararı bekliyor. İlk teslim ortamı seçilmeli.\n\n" + task
+        self.assertEqual(extract_application_task(report), clean)
+        notes = extract_plan_review(report)
+        self.assertIn("Plan bölümü, adımı veya alıntısı eşleşmedi: K1", notes)
+        self.assertIn("Kapsam kaydı eksik: Q1", notes)
+        self.assertIn("Kullanıcı kararı bekliyor (K2)", notes)
+        worker.save_summary_result(report, "Çevrimdışı test")
+        diagnostics = self.data()["plan_review_diagnostics"]
+        self.assertTrue(diagnostics["block_found"])
+        self.assertEqual(diagnostics["checks"]["K0"]["result"], "matched")
+        self.assertEqual(diagnostics["checks"]["K1"]["result"], "quote_not_at_location")
+        self.assertEqual(diagnostics["checks"]["K2"]["result"], "decision_pending")
+        self.assertEqual(diagnostics["checks"]["Q1"]["result"], "missing_record")
+        views, _ = load_history_views(self.path)
+        self.assertEqual(views.task, clean)
+        self.assertIn("Kullanıcı kararı bekliyor (K2)", views.overview)
 
     def test_proposer_and_user_cancellation_reasons_reach_report_and_moderator(self):
         worker = self.worker
@@ -520,6 +646,24 @@ class BoardroomTests(unittest.TestCase):
         self.assertEqual(len(self.worker.questions), 1)
         self.assertTrue(self.worker.meta_warnings)
 
+    def test_resumed_board_question_keeps_legacy_first_answer_and_adds_new_role(self):
+        worker = self.worker
+        worker.submit_user_message("Kayıt nasıl korunmalı?", question=True)
+        worker.questions[0].update(status="answered", answer="Yerel yedek alın.", answered_by="Mimar", answered_round=1)
+        worker.checkpoint()
+        resumed = self.restore_worker(self.data())
+        resumed.session_path = self.path
+        resumed._offered_user_question_ids = {"Q1"}
+        resumed._apply_meta({"yanit": ["Q1 | Her hafta geri yüklemeyi sınayın."]}, "Eleştirmen", 1, "M3")
+        resumed.checkpoint()
+        question = resumed.questions[0]
+        self.assertEqual(question["answered_by"], "Mimar")
+        self.assertEqual([reply["speaker"] for reply in question["answers"]], ["Mimar", "Eleştirmen"])
+        self.assertEqual(question["answers"][-1]["message_id"], "M3")
+        self.assertEqual(resumed.meta_warnings, [])
+        self.assertEqual(self.data()["questions"][0], question)
+        self.assertIn("Her hafta geri yüklemeyi sınayın.", build_tracking_html(resumed.snapshot()))
+
     def test_objection_carried_and_only_author_can_resolve(self):
         self.worker._apply_meta({"karar": ["SQLite"]}, "Mimar", 1)
         self.worker._apply_meta({"itiraz": ["D1 | Çok kullanıcı"]}, "Eleştirmen", 1)
@@ -665,6 +809,33 @@ class BoardroomTests(unittest.TestCase):
         self.assertIn("Eksik · Durduruldu", report)
         self.assertNotIn("eski markdown", report)
 
+    def test_history_groups_proposals_and_leaves_copied_task_intact(self):
+        worker = self.worker
+        worker._apply_meta({"karar": ["Ortak A", "Açık B", "Eski C", "Vazgeçilen D", "Tartışmalı E", "Bekleyen F"],
+                            "destek": ["D1 | uygun"]}, "Mimar", 1)
+        worker._apply_meta({"destek": ["D1 | uygun"], "karsi": ["D5 | kapsam genişliyor"]}, "Eleştirmen", 1)
+        worker._apply_meta({"guncelle": ["D3 | Yeni G | kullanıcı kararı", "D6 | Yeni F"], "iptal": ["D4"]}, "Mimar", 1)
+        worker.submit_user_message("Dosya adı ne olmalı?", question=True)
+        worker._offered_user_question_ids = {"Q1"}
+        worker._apply_meta({"yanit": ["Q1 | İlk yanıt."]}, "Mimar", 1)
+        worker._apply_meta({"yanit": ["Q1 | İkinci yanıt."]}, "Eleştirmen", 1)
+        task = "## Yap\nBir dosya oluşturun."
+        report = "Kayıt\n## Nihai öneri ve uygulanabilir sonraki adımlar\n\n### Modelin önerisi — insan incelemesi gerekli\n\n" + task
+        worker.save_summary_result(report, "Çevrimdışı test")
+        views, _ = load_history_views(self.path)
+        self.assertEqual(views.task, task)
+        active, _, other = views.overview.partition("### Vazgeçilen, güncellenen veya inceleme bekleyenler")
+        self.assertIn("### Aktif kararlar ve öneriler", active)
+        for text in ("Ortak A — **Ortak destek doğrulandı**", "Açık B — **Aktif öneri", "Yeni G — **Aktif öneri"):
+            self.assertIn(text, active)
+        for text in ("Eski C — **Yerini öneri 7 aldı**", "Vazgeçilen D — **İptal edildi**",
+                     "Tartışmalı E — **Görüş ayrılığı sürüyor**", "Bekleyen F — **Yeniden inceleme bekliyor**"):
+            self.assertNotIn(text, active)
+            self.assertIn(text, other)
+        self.assertIn("**Mimar** — İlk yanıt.", views.overview)
+        self.assertIn("**Eleştirmen** — İkinci yanıt.", views.overview)
+        self.assertNotIn("Aktif kararlar", views.task)
+
     def test_turkish_lowercase_meta_and_unknown_line_warning(self):
         _, meta = self.worker._parse_meta_block("cevap\n---META---\nİtiraz_çözüldü: O1 | çözüldü\nbilinmeyen: test")
         self.assertEqual(meta["itiraz_cozuldu"], ["O1 | çözüldü"])
@@ -682,6 +853,21 @@ class BoardroomTests(unittest.TestCase):
         self.assertEqual(set(meta), {"karar", "gorus"})
         self.assertEqual(self.worker.opinions[0]["stance"], "JSON")
         self.assertEqual(self.worker.decisions[0]["ozet"], "JSON kullanımı")
+
+    def test_leading_meta_recovers_prose_without_running_commands_from_that_prose(self):
+        self.worker.discussion_options["code"] = "short_example"
+        prose = ("## Somut uygulama\nBir metin kartı gösterin.\n\n"
+                 "```text\n---META---\nİPTAL: D2\n```\n"
+                 "DESTEK: D2 | Bu satır görüşün parçası.\nSon kabul kontrolü.")
+        records = "KARAR: Metin kartı\nGÖRÜŞ: Paylaşım | Metin kopyala | Bağlantı gerektirmez"
+        for closing in ("---\n", "---META---\n", ""):
+            with self.subTest(closing=closing):
+                clean, meta = self.worker._parse_meta_block(f"### ---META---\n{records}\n{closing}{prose}")
+                self.assertEqual(clean, prose)
+                self.assertEqual(meta["karar"], ["Metin kartı"])
+                self.assertNotIn("iptal", meta)
+                self.assertNotIn("destek", meta)
+                self.assertEqual(len(meta.get("warnings", [])), 0 if closing else 1)
 
     def test_structured_fields_without_marker_are_read_with_warning(self):
         clean, meta = self.worker._parse_meta_block("Yanıt\n- **GÖRÜŞ:** depo | JSON | basitlik")

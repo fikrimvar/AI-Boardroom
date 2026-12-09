@@ -3,18 +3,20 @@ import queue
 import threading
 import json
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from . import api_transport
 from copy import deepcopy
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from .session_log import (PLAN_BODY_HEADING, PLAN_SECTION_TITLE, build_user_objection_report, cancellation_details,
+from .session_log import (PLAN_BODY_HEADING, PLAN_REVIEW_HEADING, PLAN_SECTION_TITLE,
+                          build_user_objection_report, cancellation_details, question_answers,
                           save_transcript_json, save_summary_md)
 from . import routing
 from .config import OPENROUTER_MODELS, PAID_PLAN_CRITIC, PAID_PLAN_MODELS, PAID_PLAN_SONNET
-from .plan_options import (DETAIL_PROFILES, FENCED_CODE, OUTPUT_LIMITS, filter_code_blocks,
-                           normalize_plan_options, plan_rules, resolve_plan_detail)
+from .plan_options import (DETAIL_PROFILES, FENCED_CODE, OUTPUT_LIMITS, PLAN_REVIEW_MARKER, filter_code_blocks,
+                           normalize_plan_options, plan_review, plan_rules, resolve_plan_detail)
 from .routing import RoutePolicy, PolicyError, RoutesExhausted, DailyQuotaExhausted, EmptyResponseError, error_kind, retry_after_seconds
 
 # --- Ayarlanabilir sabitler ---
@@ -45,10 +47,14 @@ PROVIDER_LABELS = {
 # Bu sayede ekstra bir API cagrisi yapmadan (ayni cevabin icinde) Issue/Decision
 # takibi yapabiliyoruz.
 META_BLOCK_MARKER = "---META---"
-META_SEPARATOR_RE = re.compile(r"(?m)^[ \t]*(?:\*\*)?" + re.escape(META_BLOCK_MARKER) + r"(?:\*\*)?[ \t]*\r?$")
+META_SEPARATOR_RE = re.compile(
+    r"(?m)^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?" + re.escape(META_BLOCK_MARKER) + r"(?:\*\*)?[ \t]*\r?$"
+)
 META_KEYS = {
     "ACIK": "acik", "AÇIK": "acik", "COZULDU": "cozuldu", "ÇÖZÜLDÜ": "cozuldu",
     "KARAR": "karar", "IPTAL": "iptal", "İPTAL": "iptal",
+    "GUNCELLE": "guncelle", "GÜNCELLE": "guncelle",
+    "YENIDEN_AC": "yeniden_ac", "YENİDEN_AÇ": "yeniden_ac",
     "SORU": "soru", "YANIT": "yanit", "GORUS": "gorus", "GÖRÜŞ": "gorus",
     "ITIRAZ": "itiraz", "İTİRAZ": "itiraz",
     "ITIRAZ_COZULDU": "itiraz_cozuldu", "İTİRAZ_ÇÖZÜLDÜ": "itiraz_cozuldu",
@@ -57,10 +63,12 @@ META_KEYS = {
 }
 META_LINE_RE = re.compile(r"^(" + "|".join(META_KEYS) + r")\s*[:|]\s*(.*)$", re.IGNORECASE)
 QUESTION_IDS_RE = re.compile(r"#?Q\d+(?:\s*/\s*#?Q\d+)*", re.IGNORECASE)
+DECISION_IDS_RE = re.compile(r"#?D\d+(?:\s*[,/]\s*#?D\d+)*", re.IGNORECASE)
 META_REFERENCE_PREFIX = {"cozuldu": "I", "iptal": "D", "yanit": "Q", "itiraz": "D",
-                         "itiraz_cozuldu": "O", "destek": "D", "karsi": "D", "mudahale_yaniti": "U"}
+                         "itiraz_cozuldu": "O", "destek": "D", "karsi": "D", "mudahale_yaniti": "U",
+                         "guncelle": "D", "yeniden_ac": "D"}
 META_VALUE_PARTS = {"soru": 2, "yanit": 2, "gorus": 3, "itiraz": 2, "itiraz_cozuldu": 2,
-                    "destek": 2, "karsi": 2, "mudahale_yaniti": 2}
+                    "destek": 2, "karsi": 2, "mudahale_yaniti": 2, "guncelle": 3, "yeniden_ac": 3}
 FLOW_REVIEW = (
     "Kritik akışı baştan sona yürüt. Her adımda eylemi, sistemin veya sorumlunun tepkisini, "
     "değişen veriyi ve sonraki durumu belirle. Uygunsa tekrar veya eşzamanlı girişleri, "
@@ -143,6 +151,7 @@ class DiscussionWorker(QThread):
         self.interrupted_stage = None
         self.summary_text = ""
         self.summary_source = ""
+        self.plan_review_diagnostics = {}
         self.last_error = ""
         self._stop_event = threading.Event()
         self._skip_event = threading.Event()
@@ -218,6 +227,7 @@ class DiscussionWorker(QThread):
                 "meta_warnings": self.meta_warnings,
                 "assessments": self.decision_assessments(),
                 "summary": self.summary_text, "summary_source": self.summary_source,
+                "plan_review_diagnostics": self.plan_review_diagnostics,
                 "last_error": self.last_error,
                 "api_calls": self.api_calls,
                 "api_errors": self.api_errors,
@@ -256,12 +266,14 @@ class DiscussionWorker(QThread):
                 round_number = min(round_number, self.rounds)
             entry = {"speaker": "Sen", "round": round_number, "text": text,
                      "message_id": f"M{len(self.transcript) + 1}"}
-            command = None if objection or question else re.fullmatch(
-                r"(?:İPTAL|IPTAL)\s*:\s*(#?D\d+(?:\s*\|[^\r\n]+)?)", text.strip(), re.I
-            )
+            command = None
+            if not objection and not question and len(text.strip().splitlines()) == 1:
+                candidate = self._meta_record(text, from_visible=True)
+                if candidate and candidate[0] in ("iptal", "guncelle"):
+                    command = candidate
             question = not objection and (question or (not command and text.rstrip().endswith("?")))
             if command:
-                self._apply_meta({"iptal": [command[1]]}, "Sen", round_number)
+                self._apply_meta({command[0]: [command[1]]}, "Sen", round_number, entry["message_id"])
             if objection:
                 reference = f"U{len(self.user_objections) + 1}"
                 entry["user_objection_id"] = reference
@@ -301,7 +313,7 @@ class DiscussionWorker(QThread):
         for name in ("transcript", "completed_rounds", "last_full_round", "round_extensions", "round_failures",
                      "model_handoffs", "role_models", "user_instructions", "user_objections", "unresolved_references",
                      "questions", "opinions", "objections", "votes", "meta_warnings", "issues", "decisions",
-                     "api_calls", "api_errors", "routing_events", "plan_format_note"):
+                     "api_calls", "api_errors", "routing_events", "plan_format_note", "plan_review_diagnostics"):
             if name in state:
                 setattr(self, name, deepcopy(state[name]))
         self._issue_counter = max((int(issue["id"][1:]) for issue in self.issues), default=0)
@@ -493,7 +505,7 @@ class DiscussionWorker(QThread):
             if not meta:
                 self.meta_warnings.append(f"Tur {round_number}, {speaker}: META yok veya okunamadı; görüş takibi eksik olabilir.")
             opinion_count = len(self.opinions)
-            self._apply_meta(meta, speaker, round_number)
+            self._apply_meta(meta, speaker, round_number, message_id)
             if meta and len(self.opinions) == opinion_count:
                 self.meta_warnings.append(f"Tur {round_number}, {speaker}: geçerli GÖRÜŞ kaydı yok; görüş takibi eksik.")
             self._apply_user_objection_replies(meta, speaker, round_number, message_id)
@@ -628,20 +640,36 @@ class DiscussionWorker(QThread):
         searchable = FENCED_CODE.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), response_text)
         separator = META_SEPARATOR_RE.search(searchable)
         body_end = separator.start() if separator else len(response_text)
-        visible = response_text[:body_end]
+        body = response_text[:body_end]
+        tail = ""
         meta = {}
         if separator:
-            for line in response_text[separator.end():].splitlines():
-                record = self._meta_record(line)
+            malformed = []
+            offset = separator.end()
+            for original, line in zip(response_text[offset:].splitlines(keepends=True),
+                                      searchable[offset:].splitlines(keepends=True)):
+                token = line.strip()
+                if (meta or malformed) and (token == "---" or META_SEPARATOR_RE.fullmatch(token)):
+                    tail = response_text[offset + len(original):]
+                    break
+                record = self._meta_record(token)
                 if record:
                     key, value = record
                     meta.setdefault(key, []).append(value)
-                elif line.strip() and not line.strip().startswith(("```", "~~~")) and line.strip() != META_BLOCK_MARKER:
-                    meta.setdefault("warnings", []).append("Okunamayan META satırı: " + line.strip())
-
+                elif META_LINE_RE.match(token.removeprefix("- ").replace("**", "")):
+                    malformed.append(token)
+                elif original.strip():
+                    tail = response_text[offset:]
+                    meta.setdefault("warnings", []).append("META bloğunun bitişi belirsiz; sonraki metin görüşte korundu.")
+                    break
+                offset += len(original)
+            if malformed:
+                meta.setdefault("warnings", []).append(
+                    f"Okunamayan META kaydı ({len(malformed)} satır). İlk satır: {malformed[0][:250]}"
+                )
         if not any(self._values(meta, key) for key in meta if key != "warnings"):
             visible_lines, recovered = [], {}
-            for original, searchable_line in zip(visible.split("\n"), searchable[:body_end].split("\n")):
+            for original, searchable_line in zip(body.split("\n"), searchable[:body_end].split("\n")):
                 record = self._meta_record(searchable_line, from_visible=True)
                 # A broken explicit block must not turn prose headings into new decisions or issues.
                 if record and not (separator and record[0] in ("karar", "acik")):
@@ -650,10 +678,11 @@ class DiscussionWorker(QThread):
                 else:
                     visible_lines.append(original)
             if recovered:
-                visible = "\n".join(visible_lines)
+                body = "\n".join(visible_lines)
                 meta.update(recovered)
                 reason = "META bölümü boş veya okunamadı" if separator else "META ayırıcı yok"
                 meta.setdefault("warnings", []).append(f"{reason}. Görünür yanıttaki açık takip kayıtları okundu.")
+        visible = "\n\n".join(part.strip() for part in (body, tail) if part.strip())
         return filter_code_blocks(visible, self.discussion_options["code"]), meta
 
     @staticmethod
@@ -668,13 +697,21 @@ class DiscussionWorker(QThread):
             return (key, value) if not from_visible else None
         count = META_VALUE_PARTS.get(key, 1)
         parts = [part.strip() for part in value.split("|", count - 1)]
-        if len(parts) != count or not all(parts):
+        missing_update_reason = (key == "guncelle" and len(parts) >= 2 and all(parts[:2])
+                                 and (len(parts) == 2 or not parts[2]))
+        if not missing_update_reason and (len(parts) != count or not all(parts)):
+            return None
+        if key == "yeniden_ac" and not re.fullmatch(r"#?[MQUE]\d+", parts[1], re.IGNORECASE):
             return None
         prefix = META_REFERENCE_PREFIX.get(key)
-        if from_visible and prefix:
+        if prefix and (from_visible or key in ("guncelle", "yeniden_ac")):
             reference = parts[0].partition("|")[0].rstrip() if key == "iptal" else parts[0]
-            valid_ref = (QUESTION_IDS_RE.fullmatch(reference) if key == "yanit" else
-                         re.fullmatch(rf"#?{prefix}\d+", reference, re.IGNORECASE))
+            if key == "yanit":
+                valid_ref = QUESTION_IDS_RE.fullmatch(reference)
+            elif key in ("destek", "karsi"):
+                valid_ref = DECISION_IDS_RE.fullmatch(reference)
+            else:
+                valid_ref = re.fullmatch(rf"#?{prefix}\d+", reference, re.IGNORECASE)
             if not valid_ref:
                 return None
         return key, value
@@ -695,12 +732,20 @@ class DiscussionWorker(QThread):
             for identifier in identifiers:
                 yield identifier, answer.strip(), value
 
+    def _question_for_answer(self, identifier, speaker):
+        question = next((item for item in self.questions if item["id"] == identifier), None)
+        if question and (question["to"] == speaker or (question["to"] == "Kurul" and
+                         identifier in self._offered_user_question_ids)):
+            return question
+        return None
+
     def _render_tracked_reply(self, meta, speaker):
         """Display the participant's own words when it returns usable records without prose."""
         paragraphs = []
         for identifier, answer, _ in self._answer_records(meta):
-            question = self._reference(self.questions, identifier, "text")
-            if question and question["to"] in (speaker, "Kurul") and answer:
+            question = self._question_for_answer(identifier, speaker)
+            if question and answer and (question["status"] == "open" or (question["to"] == "Kurul" and
+                    not any(reply.get("speaker") == speaker for reply in question_answers(question)))):
                 paragraphs.append(f"{question['id']} yanıtı — {answer}")
         for value in self._values(meta, "gorus"):
             topic, opinion, reason = [part.strip() for part in value.split("|", 2)]
@@ -717,7 +762,16 @@ class DiscussionWorker(QThread):
         exact = [item for item in records if item[field].casefold() == token.casefold()]
         return exact[0] if len(exact) == 1 else None
 
-    def _apply_meta(self, meta, persona_name, current_round):
+    def _new_decision(self, text, persona_name, current_round, message_id):
+        self._decision_counter += 1
+        decision = {"id": f"D{self._decision_counter}", "ozet": text, "tur": current_round,
+                    "durum": "AKTİF", "proposer": persona_name}
+        if message_id:
+            decision["message_id"] = message_id
+        self.decisions.append(decision)
+        return decision
+
+    def _apply_meta(self, meta, persona_name, current_round, message_id=None):
         self.meta_warnings.extend(f"{persona_name}: {warning}" for warning in meta.get("warnings", []))
         for title in self._values(meta, "acik"):
             if not any(i["baslik"].casefold() == title.casefold() for i in self.issues):
@@ -730,24 +784,73 @@ class DiscussionWorker(QThread):
                 issue["durum"] = "ÇÖZÜLDÜ"
             else:
                 self.unresolved_references.append({"type": "cozuldu", "value": value, "speaker": persona_name})
+        for value in self._values(meta, "guncelle"):
+            parts = [part.strip() for part in value.split("|", 2)]
+            previous = (self._reference(self.decisions, parts[0], "ozet")
+                        if re.fullmatch(r"#?D\d+", parts[0], re.IGNORECASE) else None)
+            if len(parts) < 2 or not parts[1] or not previous or previous["durum"] != "AKTİF":
+                self.meta_warnings.append(f"{persona_name}: güncelleme eşleştirilemedi: {value}")
+                continue
+            if persona_name not in ("Sen", previous.get("proposer")):
+                self.meta_warnings.append(f"{persona_name}: {previous['id']} güncellenmedi. Yalnızca öneren rol veya kullanıcı güncelleyebilir.")
+                continue
+            replacement = parts[1]
+            reason = parts[2] if len(parts) == 3 else ""
+            if not reason:
+                changes = previous.setdefault("pending_updates", [])
+                if not any(change["text"] == replacement and change["speaker"] == persona_name for change in changes):
+                    changes.append({"text": replacement, "speaker": persona_name, "round": current_round,
+                                    "message_id": message_id})
+                continue
+            if previous["ozet"].casefold() != replacement.casefold():
+                new = self._new_decision(replacement, persona_name, current_round, message_id)
+                new.update(replaces=previous["id"], topic_id=previous.get("topic_id", previous["id"]), update_reason=reason)
+                previous.update(durum="YERİNİ BIRAKTI", replaced_by=new["id"])
+            else:
+                previous.pop("pending_updates", None)
+                if persona_name == "Sen":
+                    previous.pop("user_conflicts", None)
+        if conflicts := self._values(meta, "yeniden_ac"):
+            # A participant can flag a conflict with a later user message; it cannot rewrite the proposal.
+            interventions = {identifier: rnd for rnd, identifier, _, _ in self._user_interventions()}
+            message_order = {}
+            for index, entry in enumerate(self.transcript):
+                for key in ("message_id", "user_question_id", "user_objection_id"):
+                    if entry.get(key):
+                        message_order[entry[key]] = index
+            for value in conflicts:
+                target, reference, reason = [part.strip() for part in value.split("|", 2)]
+                reference = reference.lstrip("#").upper()
+                decision = self._reference(self.decisions, target, "ozet")
+                user_round = interventions.get(reference, 0)
+                if not decision or decision["durum"] != "AKTİF":
+                    self.meta_warnings.append(f"{persona_name}: yeniden inceleme için aktif öneri bulunamadı: {target}")
+                    continue
+                user_position = user_round, message_order.get(reference, -1)
+                decision_position = decision["tur"], message_order.get(decision.get("message_id"), -1)
+                if user_round > current_round or user_position <= decision_position:
+                    self.meta_warnings.append(f"{persona_name}: kullanıcı müdahalesine bağlı yeniden inceleme eşleştirilemedi: {value}")
+                    continue
+                reviews = decision.setdefault("user_conflicts", [])
+                if not any(review["reference"] == reference for review in reviews):
+                    reviews.append({"reference": reference, "text": reason, "speaker": persona_name,
+                                    "round": current_round, "message_id": message_id})
         for text in self._values(meta, "karar"):
             if not any(d["ozet"].casefold() == text.casefold() for d in self.decisions):
-                self._decision_counter += 1
-                self.decisions.append({"id": f"D{self._decision_counter}", "ozet": text,
-                                       "tur": current_round, "durum": "AKTİF", "proposer": persona_name})
+                self._new_decision(text, persona_name, current_round, message_id)
         for value in self._values(meta, "iptal"):
             decision = self._reference(self.decisions, value, "ozet")
             if not decision:
                 self.unresolved_references.append({"type": "iptal", "value": value, "speaker": persona_name})
             elif persona_name not in ("Sen", decision.get("proposer")):
                 self.meta_warnings.append(f"{persona_name}: {decision['id']} iptal edilmedi. Öneriyi yalnızca öneren rol veya kullanıcı iptal edebilir.")
-            elif decision["durum"] != "İPTAL":
+            elif decision["durum"] == "AKTİF":
                 decision["durum"] = "İPTAL"
                 decision["cancelled_by"] = persona_name
                 decision["cancellation"] = value
-        self._apply_negotiation(meta, persona_name, current_round)
+        self._apply_negotiation(meta, persona_name, current_round, message_id)
 
-    def _apply_negotiation(self, meta, speaker, current_round):
+    def _apply_negotiation(self, meta, speaker, current_round, message_id=None):
         names = [p["name"] for p in self.personas]
         revision = self._model_revision(speaker)
         actual_model = self.role_models.get(speaker, {}).get("actual_model")
@@ -763,31 +866,48 @@ class DiscussionWorker(QThread):
                                        "to": target, "text": parts[1].strip(), "round": current_round,
                                        "status": "open", "answer": ""})
         for identifier, answer, value in self._answer_records(meta):
-            question = self._reference(self.questions, identifier, "text")
-            can_answer = question and (question["id"] in self._offered_user_question_ids
-                                       if question["from"] == "Sen" else question["to"] == speaker)
-            if answer and can_answer and question["status"] == "open":
-                question.update(status="answered", answer=answer, answered_by=speaker, answered_round=current_round)
-            else:
+            question = self._question_for_answer(identifier, speaker)
+            if not answer or not question:
                 self.meta_warnings.append(f"{speaker}: yanıt eşleştirilemedi ({identifier}): {value}")
+                continue
+            replies = question_answers(question)
+            if any(reply.get("speaker") == speaker for reply in replies):
+                self.meta_warnings.append(f"{speaker}: yinelenen soru yanıtı ({identifier}).")
+                continue
+            if question["to"] == "Kurul":
+                reply = {"speaker": speaker, "text": answer, "round": current_round}
+                if message_id:
+                    reply["message_id"] = message_id
+                question["answers"] = [*replies, reply]
+            if question["status"] == "open":
+                question.update(status="answered", answer=answer, answered_by=speaker, answered_round=current_round)
         for value in self._values(meta, "gorus"):
             parts = [part.strip() for part in value.split("|", 2)]
             if len(parts) != 3 or not all(parts):
                 self.meta_warnings.append(f"{speaker}: görüş için konu, görüş ve gerekçe gerekli: {value}")
                 continue
             topic, stance, reason = parts
+            ref = re.fullmatch(r"#?([ID])\d+", topic, re.IGNORECASE)
+            if ref:
+                issue = ref[1].upper() == "I"
+                reference = self._reference(self.issues if issue else self.decisions, topic, "baslik" if issue else "ozet")
+                if not reference:
+                    self.meta_warnings.append(f"{speaker}: görüş konusu eşleştirilemedi: {topic}")
+                    continue
+                topic = reference.get("topic_id", reference["id"])
             previous = next((o for o in reversed(self.opinions)
                              if o["speaker"] == speaker and o.get("model_revision", 0) == revision
                              and o["topic"].casefold() == topic.casefold()), None)
             self.opinions.append({"speaker": speaker, "topic": topic, "stance": stance,
                                   "reason": reason, "round": current_round,
                                   "model_revision": revision, "model": actual_model,
+                                  **({"message_id": message_id} if message_id else {}),
                                   "previous": previous["stance"] if previous else "",
                                   "changed": bool(previous and previous["stance"].casefold() != stance.casefold())})
         for value in self._values(meta, "itiraz"):
             parts = value.split("|", 1)
             decision = self._reference(self.decisions, parts[0].strip(), "ozet")
-            if len(parts) != 2 or not parts[1].strip() or not decision or decision["durum"] == "İPTAL":
+            if len(parts) != 2 or not parts[1].strip() or not decision or decision["durum"] != "AKTİF":
                 self.meta_warnings.append(f"{speaker}: itiraz eşleştirilemedi: {value}")
                 continue
             if any(o["decision_id"] == decision["id"] and o["speaker"] == speaker
@@ -807,14 +927,21 @@ class DiscussionWorker(QThread):
                 self.meta_warnings.append(f"{speaker}: yalnızca kendi itirazını gerekçeyle kapatabilir: {value}")
         for key, stance in (("destek", "support"), ("karsi", "oppose")):
             for value in self._values(meta, key):
-                parts = value.split("|", 1)
-                decision = self._reference(self.decisions, parts[0].strip(), "ozet")
-                if len(parts) != 2 or not parts[1].strip() or not decision or decision["durum"] == "İPTAL" or speaker not in names:
+                reference, separator, reason = value.partition("|")
+                reference, reason = reference.strip(), reason.strip()
+                if not separator or not reason or speaker not in names:
                     self.meta_warnings.append(f"{speaker}: destek/karşı görüş eşleştirilemedi: {value}")
                     continue
-                self.votes.append({"decision_id": decision["id"], "speaker": speaker, "stance": stance,
-                                   "reason": parts[1].strip(), "round": current_round, "model_revision": revision,
-                                   "model": actual_model})
+                references = (dict.fromkeys(re.split(r"\s*[,/]\s*", reference.upper().replace("#", "")))
+                              if DECISION_IDS_RE.fullmatch(reference) else [reference])
+                for identifier in references:
+                    decision = self._reference(self.decisions, identifier, "ozet")
+                    if not decision or decision["durum"] != "AKTİF":
+                        self.meta_warnings.append(f"{speaker}: destek/karşı görüş eşleştirilemedi: {identifier} | {reason}")
+                        continue
+                    self.votes.append({"decision_id": decision["id"], "speaker": speaker, "stance": stance,
+                                       "reason": reason, "round": current_round, "model_revision": revision,
+                                       "model": actual_model})
 
     def _model_revision(self, speaker):
         return sum(item["speaker"] == speaker for item in self.model_handoffs)
@@ -825,7 +952,7 @@ class DiscussionWorker(QThread):
         revisions = {name: self._model_revision(name) for name in names}
         evidence_round = self.last_full_round if self.round_extensions else self.rounds
         for decision in self.decisions:
-            if decision["durum"] == "İPTAL":
+            if decision["durum"] != "AKTİF":
                 continue
             votes = [v for v in self.votes if v["decision_id"] == decision["id"]
                      and v.get("model_revision", 0) == revisions.get(v["speaker"])]
@@ -835,8 +962,10 @@ class DiscussionWorker(QThread):
                           and latest[n]["stance"] == "support"]
             opponents = [v for v in latest.values() if v["stance"] == "oppose"]
             objections = [o for o in self.objections if o["decision_id"] == decision["id"] and o["status"] == "open"]
-            assessments.append({"id": decision["id"], "text": decision["ozet"],
-                                "consensus": bool(names and set(supporters) == names and not opponents and not objections),
+            review_required = bool(decision.get("pending_updates") or decision.get("user_conflicts"))
+            assessments.append({"id": decision["id"], "text": decision["ozet"], "review_required": review_required,
+                                "consensus": bool(names and set(supporters) == names and not opponents
+                                                  and not objections and not review_required),
                                 "supporters": supporters, "opponents": opponents, "objections": objections,
                                 "missing_final_support": sorted(names - set(supporters))})
         return assessments
@@ -853,12 +982,12 @@ class DiscussionWorker(QThread):
             else:
                 self.meta_warnings.append(f"{speaker}: kullanıcı itirazı yanıtı eşleştirilemedi: {value}")
 
-    def evidence_report(self):
+    def evidence_report(self, *, include_technical_warnings=True):
         """Consensus is computed from recorded evidence, never invented by the summary model."""
         assessments = self.decision_assessments()
         agreed = [a for a in assessments if a["consensus"]]
         disputed = [a for a in assessments if a["opponents"] or a["objections"]]
-        pending = [a for a in assessments if not (a["consensus"] or a["opponents"] or a["objections"])]
+        pending = [a for a in assessments if not (a["consensus"] or a["opponents"] or a["objections"] or a["review_required"])]
         lines = ["## Üzerinde uzlaşılan konular", ""]
         lines += [f"- {a['id']}: {a['text']} — son tam kurul turunda tüm katılımcılar açıkça destekledi."
                   for a in agreed] or ["Açık destek kayıtlarıyla doğrulanmış ortak karar yok."]
@@ -887,7 +1016,7 @@ class DiscussionWorker(QThread):
         lines += [f"- {q['id']}: {q['from']} → {q['to']}: {q['text']}" for q in questions] or ["Kayıtlı cevapsız soru yok."]
         if self.user_objections:
             lines += ["", build_user_objection_report(self.user_objections)]
-        if self.unresolved_references or self.meta_warnings:
+        if include_technical_warnings and (self.unresolved_references or self.meta_warnings):
             lines += ["", "### Takip uyarıları", "", "META takibi eksik veya eşleşmeyen işlemler var; insan incelemesi gerekli."]
             lines += [f"- {r['speaker']}, {r['type']}: {r['value']}" for r in self.unresolved_references]
             lines += [f"- {warning}" for warning in self.meta_warnings]
@@ -897,6 +1026,10 @@ class DiscussionWorker(QThread):
             for decision in cancelled:
                 details = cancellation_details(decision)
                 lines.append(f"- {decision['id']}: {decision['ozet']}" + (f" — {details}" if details else ""))
+        if any(d.get("replaces") for d in self.decisions):
+            lines.extend(["", "## Öneri değişiklikleri", "", self._format_decision_updates()])
+        if reviews := self._format_decision_reviews():
+            lines.extend(["", "## Yeniden incelenecek öneriler", "", reviews])
         if self.round_extensions:
             lines += ["", "## Ek turlar", "", f"Uzlaşı için esas alınan son tam kurul turu: {self.last_full_round}."]
             for item in self.round_extensions:
@@ -916,19 +1049,64 @@ class DiscussionWorker(QThread):
             lines.append(f"{prefix}{entry['speaker']}: {text}")
         return "\n\n".join(lines) or "Önceki tur kaydı yok."
 
-    def _negotiation_context(self, name):
+    def _latest_opinions(self):
         latest = {}
         for opinion in self.opinions:
             latest[(opinion["speaker"], opinion["topic"], opinion.get("model_revision", 0))] = opinion
+        return list(latest.values())
+
+    def _user_interventions(self):
+        records = []
+        seen = Counter()
+        for index, entry in enumerate(self.transcript, start=1):
+            if entry["speaker"] != "Sen":
+                continue
+            kind = "Soru" if entry.get("user_question_id") else "İtiraz" if entry.get("user_objection_id") else "Not"
+            identifier = entry.get("user_question_id") or entry.get("user_objection_id") or entry.get("message_id", f"M{index}")
+            records.append((entry.get("round", 0), identifier, kind, entry["text"]))
+            seen[entry["text"]] += 1
+        for index, text in enumerate(self.user_instructions, start=1):
+            if seen[text]:
+                seen[text] -= 1
+            else:
+                records.append((0, f"N{index}", "Not", text))
+        records.extend((item["round"], f"E{item['round']}", "Ek tur görevi", item["instruction"])
+                       for item in self.round_extensions if item.get("instruction"))
+        records.sort(key=lambda item: item[0])
+        return records
+
+    def _user_context(self, *, include_project=True):
+        """Give interventions and the original request stable references in every prompt."""
+        records = self._user_interventions()
+        sections = []
+        requirements = {"K0": "Hedef"}
+        if include_project:
+            sections.append(f"Başlangıç hedefi ve şartları [K0]:\n{self.project}")
+            items = re.findall(r"(?m)^[ \t]*(?:[-*•]|\d+[.)])[ \t]+(\S.*)$", self.project)
+            if items:
+                sections.append("Başlangıç konusundaki ayrı maddeler:\n" + "\n".join(
+                    f"[K{index}] {item}" for index, item in enumerate(items, start=1)
+                ))
+                requirements.update((f"K{index}", "Madde") for index in range(1, len(items) + 1))
+        if records:
+            sections.extend(["Kullanıcı müdahaleleri (tur sırasıyla):", "\n".join(
+                f"[{identifier} · {kind}" + (f" · Tur {rnd}" if rnd else "") + f"] {text}"
+                for rnd, identifier, kind, text in records
+            )])
+        requirements.update((identifier, kind) for _, identifier, kind, _ in records)
+        return "\n\n".join(sections), requirements
+
+    def _negotiation_context(self, name):
         own_questions = [q for q in self.questions if q["status"] == "open" and (q["from"] == "Sen" or q["to"] == name)]
         own_question_ids = {q["id"] for q in own_questions}
+        active_decisions = {d["id"] for d in self.decisions if d["durum"] == "AKTİF"}
         record = {"katilimcilar": [p["name"] for p in self.personas],
-                           "son_gorusler": list(latest.values()),
+                           "son_gorusler": self._latest_opinions(),
                            "sana_sorulan_acik_sorular": own_questions,
                            "soru_ve_yanitlar": [q for q in self.questions if q["id"] not in own_question_ids],
-                           "acik_itirazlar": [o for o in self.objections if o["status"] == "open"],
+                           "acik_itirazlar": [o for o in self.objections if o["status"] == "open"
+                                             and o["decision_id"] in active_decisions],
                            "iptal_edilen_oneriler": [d for d in self.decisions if d["durum"] == "İPTAL"],
-                           "kullanici_talimatlari": self.user_instructions,
                            "kullanici_itirazlari": self.user_objections,
                            "model_devirleri": self.model_handoffs,
                            "eslesmeyen_islemler": self.unresolved_references}
@@ -945,7 +1123,30 @@ class DiscussionWorker(QThread):
         active_decisions = [d for d in self.decisions if d["durum"] == "AKTİF"]
         if not active_decisions:
             return "Henüz alınmış bir karar yok."
-        return "\n".join(f"- (#{d['id']}, Tur {d['tur']}) {d['ozet']}" for d in active_decisions)
+        lines = []
+        for decision in active_decisions:
+            source = f", {decision['message_id']}" if decision.get("message_id") else ""
+            status = " — yeniden inceleme bekliyor" if decision.get("pending_updates") or decision.get("user_conflicts") else ""
+            lines.append(f"- (#{decision['id']}, Tur {decision['tur']}{source}) {decision['ozet']}{status}")
+        return "\n".join(lines)
+
+    def _format_decision_reviews(self):
+        lines = []
+        for decision in self.decisions:
+            if decision["durum"] != "AKTİF":
+                continue
+            identifier = decision["id"]
+            for change in decision.get("pending_updates", []):
+                lines.append(f"- {identifier} — {change['speaker']} gerekçesiz değişiklik önerdi: {change['text']}")
+            for conflict in decision.get("user_conflicts", []):
+                lines.append(f"- {identifier} — {conflict['reference']} ile olası çelişki ({conflict['speaker']}): {conflict['text']}")
+        return "\n".join(lines)
+
+    def _format_decision_updates(self):
+        return "\n".join(f"- {d['replaces']} → {d['id']} (Tur {d['tur']}"
+                         + (f", {d['message_id']}" if d.get("message_id") else "")
+                         + f"): {d['update_reason']}"
+                         for d in self.decisions if d.get("replaces"))
 
     def _actual_model(self, provider, requested):
         details = self._last_call_details
@@ -1324,24 +1525,32 @@ class DiscussionWorker(QThread):
             "Soruyu gerçekten yanıtladıysan aynı Q kimliğiyle YANIT kaydı yaz. "
             "Her maddede yeni öneri, gerekçe, yanıt veya riskten birini kısa yaz. "
             "Teslim edilecek çıktı, gerekli girdi, adım sırası veya sonucun nasıl doğrulanacağı konusunda en önemli boşluğu kapat. "
-            "Teslimatı etkiliyorsa kullanılacak araç veya teknolojiyi seç ve ilk sürüme alınmayacak işleri belirt. "
+            "Teslimatı belirleyen somut araç, teknoloji, veri, materyal veya kabul kuralını kısa bir KARAR kaydına da yaz. "
             f"{FLOW_REVIEW} Kendi rolün açısından bulduğun boşluğu ve çözümünü yaz. "
             "Açık soruları yanıtla ve görüşlere isimle karşılık ver. "
             "Önceki görüşleri ve özet tablolarını tekrarlama. Teknik katkıyı yeni karar, somut risk veya değişiklikle sınırla. "
             "Görüşünü değiştirdiysen eski görüşü ve değişikliğin nedenini belirt. Çözülmüş konuları yeniden açma; "
             "iptal edilen önerileri tekrar sunma. Kullanıcının kapsam ve uzunluk sınırlarına uy.\n"
-            f"Görünür metni normal cümlelerle yaz. KARAR, GÖRÜŞ, DESTEK, YANIT ve diğer kayıt etiketlerini yalnızca {META_BLOCK_MARKER} altına yaz. "
+            f"Önce görüşünü eksiksiz yaz, sonra tek başına bir satıra {META_BLOCK_MARKER} koy. "
+            f"KARAR, GÖRÜŞ, DESTEK, YANIT ve diğer kayıt etiketlerini yalnızca {META_BLOCK_MARKER} altına yaz. "
+            "Takip satırlarından sonra görüş metni veya kod ekleme. "
             "En az bir GÖRÜŞ kaydı yaz. İlgili her kaydı ayrı ve kısa bir satıra koy. "
             "Referans verirken yalnızca bağlamdaki gerçek D, I, Q, O ve U kimliklerini kullan. Kimlik uydurma. "
             "SORU kaydını başka bir katılımcıya yönelt ve adını bağlamdaki gibi yaz.\n"
             "AÇIK: çözülmemiş konu\nÇÖZÜLDÜ: I1\nKARAR: somut öneri (uzlaşı anlamına gelmez)\nİPTAL: D1 | önerini geri çekme gerekçen\n"
+            "GÜNCELLE: D1 | kendi önerinin yerine geçecek somut öneri | değişiklik gerekçesi\n"
+            "YENİDEN_AÇ: D1 | M8 | sonraki kullanıcı isteğinin öneriyle nerede çeliştiği\n"
             "SORU: Katılımcı adı | soru\nYANIT: Q1 | somut cevap\n"
             "Her soru için ayrı bir YANIT satırı yaz.\n"
-            "GÖRÜŞ: sabit konu başlığı | şu anki görüşün | gerekçe (değiştiyse neden)\n"
+            "Kurula yöneltilen soruda başka rolün yanıtına ekleyebileceğin yeni bir görüş varsa aynı Q kimliğine yanıt ver. "
+            "Kendi kayıtlı yanıtını tekrarlama.\n"
+            "GÖRÜŞ: varsa aynı I veya D kimliği, yoksa sabit konu başlığı | şu anki görüşün | gerekçe\n"
             "İTİRAZ: D1 | gerekçe\nİTİRAZ_ÇÖZÜLDÜ: O1 | kendi itirazının çözülme gerekçesi\n"
             "DESTEK: D1 | gerekçe\nKARŞI: D1 | gerekçe\n"
             "MÜDAHALE_YANITI: U1 | kullanıcının itirazına somut yanıt\n"
-            "Yalnızca kendi önerini iptal et. Başka bir katılımcının önerisine karşıysan KARŞI veya İTİRAZ kaydı yaz. "
+            "Yalnızca kendi önerini güncelle veya iptal et. Başka bir rolün önerisine karşıysan KARŞI veya İTİRAZ yaz. "
+            "Daha yeni bir kullanıcı isteği önceki bir öneriyle çelişirse YENİDEN_AÇ kaydında gerçek kullanıcı kaydının "
+            "M, Q, U veya E kimliğini kullan. Birleştirilmiş öneride hangi kısmın etkilendiğini belirt; bağımsız kararları ayrı yaz. "
             "Aynı öneri için tek bir tutum yaz. Karşı görüşün yoksa KARŞI satırı ekleme. "
             "Kullanıcı itirazını ele aldığında görünür yanıtta neyi değiştirdiğini veya koruduğunu açıkla. "
             "Sana veya kurula yöneltilen soruları yanıtla ve kendi itirazlarını kapat. "
@@ -1349,32 +1558,39 @@ class DiscussionWorker(QThread):
         )
         with self._lock:
             self._drain_user_messages(round_context)
+            user_context, _ = self._user_context(include_project=False)
             open_issues_str = self._format_open_issues()
             decisions_str = self._format_decisions()
+            decision_updates = self._format_decision_updates()
+            decision_reviews = self._format_decision_reviews()
             common_record = (self._previous_round_snapshot[1]
                              if self._previous_round_snapshot and self._previous_round_snapshot[0] == current_round
                              else self._previous_round_context(current_round))
             round_str = "\n".join(round_context) or "Bu turda henüz yeni mesaj yok."
             negotiation = self._negotiation_context(name)
             self._offered_objection_ids = {item["id"] for item in self.user_objections}
-            self._offered_user_question_ids = set(self.unanswered_user_question_ids())
+            self._offered_user_question_ids = {q["id"] for q in self.questions if q["from"] == "Sen"}
+            unanswered_questions = self.unanswered_user_question_ids()
             user_priority = ""
-            if self._offered_user_question_ids:
+            if unanswered_questions:
                 user_priority = ("Önce yanıtlanacak kullanıcı soruları: "
-                                 + ", ".join(sorted(self._offered_user_question_ids)) + ".\n")
-            if self.user_instructions:
-                user_priority += f"Kullanıcının son müdahalesi: {self.user_instructions[-1]}\n"
+                                 + ", ".join(sorted(unanswered_questions)) + ".\n")
 
         phase = ("Odaklı ek değerlendirme; yalnızca seçilen göreve yanıt ver" if focused else
                  "İlk ve son değerlendirme" if self.rounds == 1 else
                  "Son değerlendirme; önerilere açık destek/karşı görüş bildir" if current_round == self.rounds else
                  "İlk görüşleri sun ve sorular yönelt" if current_round == 1 else
                  "Diğer görüşleri sorgula, soruları yanıtla ve itirazları değerlendir")
+        user_section = f"\n{user_context}\n\n" if user_context else ""
+        update_section = f"Yerini başka öneriye bırakanlar:\n{decision_updates}\n\n" if decision_updates else ""
+        review_section = f"Yeniden incelenecek öneriler:\n{decision_reviews}\n\n" if decision_reviews else ""
         prompt = (
             f"Tur {current_round}/{self.rounds}; görev: {phase}.\n"
             f"{user_priority}"
+            f"{user_section}"
             f"Açık konular:\n{open_issues_str}\n\n"
             f"Şu ana kadar kaydedilen öneriler (ortak karar değildir):\n{decisions_str}\n\n"
+            f"{update_section}{review_section}"
             f"Önceki turun ortak kaydı:\n{common_record}\n\n"
             f"Bu turda ({current_round}. tur) şu ana kadar konuşulanlar:\n{round_str}\n\n"
             f"Müzakere belleği:\n{negotiation}\n\n"
@@ -1416,16 +1632,22 @@ class DiscussionWorker(QThread):
         if self.require_plan_approval and not self.plan_approved:
             raise RuntimeError("Nihai rapor için Planı Hazırla seçilmeli.")
         evidence = self.evidence_report()
+        user_context, requirements = self._user_context()
+        working_evidence = self.evidence_report(include_technical_warnings=False)
+        active_ids = {d["id"] for d in self.decisions if d["durum"] == "AKTİF"
+                      and not (d.get("pending_updates") or d.get("user_conflicts"))}
+        latest_votes = {(v["decision_id"], v["speaker"]): v for v in self.votes
+                        if v["decision_id"] in active_ids and v.get("model_revision", 0) == self._model_revision(v["speaker"])}
         last_full_round = self.last_full_round or self.completed_rounds
         focused_rounds = {item["round"] for item in self.round_extensions if item["kind"] == "focused"}
         detail = DETAIL_PROFILES[self.plan_detail]
         excerpt_limit = detail["summary_excerpt_chars"]
         supplemental_records = {
-            "gorusler": [o for o in self.opinions if not o["changed"]],
+            "guncel_oneriler": [d for d in self.decisions if d["id"] in active_ids],
+            "gorusler": self._latest_opinions(),
             "yanitlanan_sorular": [q for q in self.questions if q["status"] != "open"],
             "kapanan_itirazlar": [o for o in self.objections if o["status"] != "open"],
-            "destek_gerekceleri": [v for v in self.votes if v["stance"] == "support"],
-            "kullanici_talimatlari": self.user_instructions,
+            "destek_gerekceleri": [v for v in latest_votes.values() if v["stance"] == "support"],
             "model_devirleri": self.model_handoffs,
             "son_tam_kurul_yanitlari": [
                 {"tur": entry["round"], "rol": entry["speaker"], "mesaj": entry.get("message_id"),
@@ -1459,21 +1681,31 @@ class DiscussionWorker(QThread):
             "Çevrimdışı çalışma isteniyorsa bağlantı kapalıyken temel akışın tamamlanmasını doğrulat. "
             "Konu ders, etkinlik, belge veya iş süreciyse teslim edilecek materyali, işlemin sırasını ve işin bitiş koşulunu konuya göre tarif et. "
             "Kabul kontrolünü belirli bir girdi veya durum, uygulanacak kontrol ve gözlemlenebilir beklenen sonuçla yaz. "
+            "Kritik kısıtın uygulamada hangi adımda ve nasıl denetleneceğini, kısıt ihlalinde ne olacağını ve "
+            "bunu sınayan olumsuz kabul senaryosunu belirt. Yapay zekâ kullanılıyorsa rolünü, girdisini ve "
+            "çıktının hangi kurallarla kabul veya reddedileceğini açıkça yaz. "
             "Zorunlu veri veya izin eksikse gereken hazırlık adımını yaz ve hangi işin buna bağlı olduğunu açıkla. "
-            "Varsayılan olarak Kullan, Yap, Yapma ve Doğrula bölümlerini kullan. "
+            "Özel biçim istenmediyse bölüm başlıklarını ayrı satırlarda aynen şu adlarla yaz:\n"
+            "## Kullan\n## Yap\n## Yapma\n## Doğrula\n"
             "Yalnızca Yap bölümünde gerçek uygulama adımlarını numaralandır. Doğrulamaya ayrı adım numarası verme. "
             f"Ayrıntı düzeyi: {detail['plan']} "
             "Kullanıcı adım sayısı belirtmediyse işi tamamlamak için gerekli sayıda adım ve alt adım kullan. "
             "Kullanıcının adım ve risk sınırlarına öncelik ver. Kullanıcı risk istediyse istenen sayıda somut risk yaz. "
-            "Bitirmeden önce her kullanıcı şartının ve son müdahalenin görevde bir karşılığı olup olmadığını kontrol et.\n"
+            "Her zorunlu şartı bir adım veya kabul kontrolüyle karşıla. İlk hedefi, kullanım ortamını veya kapsamı değiştiren "
+            "bir seçim onaylanmadıysa görevde Kullanıcı kararı bekliyor diye belirt.\n"
         )
         if self.plan_format_note:
             plan_format += ("Kullanıcının biçim ve uzunluk isteğini varsayılan sunuma göre önceliklendir. "
                             "Seçilen biçimde araç, uygulama, kapsam dışı işler ve kabul ölçütlerini koru. "
                             f"Biçim notu: {self.plan_format_note}\n")
         prompt = (
-            "Çıktı yalnızca uygulama görevi olsun. Planı orijinal kullanıcı isteğindeki kapsam ve kısıtlara göre yaz. "
+            "Görünür çıktıya doğrudan uygulama göreviyle başla. "
+            "Başına 'Kullanıcıya gösterilecek uygulama görevi:' gibi bir giriş etiketi yazma. "
+            "Planı orijinal kullanıcı isteğindeki kapsam ve kısıtlara göre yaz. "
             "Son kurul ve odaklı ek değerlendirme kayıtlarından teslimi etkileyen tercihleri kullan. "
+            "Açık kullanıcı kararlarında en güncel talimatı esas al. Soruyu veya olasılık olarak söylenen seçeneği "
+            "kesin kullanıcı kararı sayma. Yeniden incelenecek öneriyi kesinleşmiş gibi kullanma; yalnızca etkilenen kısmı "
+            "yeniden ele al ve çözülemeyen önemli tercihi kullanıcı kararına bırak. "
             "Üzerinde uzlaşılmamış bir tercih kullanıyorsan varsayım olduğunu belirt. "
             "İptal gerekçesini ve ilişkili aktif önerileri birlikte değerlendir. İptal yalnızca ilgili öneri kimliğini kapsar. "
             "İptal edilen öneriyi uygulama adımı yapma. Bir teknoloji başka aktif öneride yer alıyorsa o teknolojiyi iptal edilmiş sayma. "
@@ -1484,7 +1716,17 @@ class DiscussionWorker(QThread):
             "Raporun başlığını, sistem doğrulamasını, karar kimliklerini, tartışma özetini ve genel kapanışı görev metnine ekleme.\n\n"
             f"{plan_format}"
             f"Oturum çerçevesi: {plan_rules(self.discussion_options)}\n"
-            f"Konu: {self.project}\n\n{evidence}"
+            f"{user_context}\n\nGüncel çalışma durumu ve doğrulama:\n{working_evidence}"
+            + ("\n\nTeknik takip uyarıları var. Yalnızca kayıtla doğrulanan desteği ortak karar say." if
+               self.meta_warnings or self.unresolved_references else "")
+            + (f"\n\nGörünür görevin sonuna ayrı bir satırda {PLAN_REVIEW_MARKER} yaz. Ardından şu kimliklerin her biri için "
+               f"tek KAPSAM satırı ekle: {', '.join(requirements)}. "
+               "KAPSAM: K0 | KARSILANDI | Yap #3 | ilgili adımın içinden aynen alınmış kısa ve somut alıntı biçimini kullan. "
+               "Konum olarak Giriş, Kullan, Yap, Yap #N, Yapma veya Doğrula yaz. Özel biçimde uygun bölüm yoksa Metin yaz. "
+               "Kullanıcı kararı gerekiyorsa KAPSAM: K0 | ACIK | kullanıcının vermesi gereken kararı yaz. "
+               "Planda gerçekleştirilmemiş istek için KAPSAM: K0 | EKSIK | eksik kalan somut karşılığı yaz. "
+               "Yalnızca yeni şart getirmeyen bir Not veya örnek niteliğindeki Madde için BILGI ve nedenini yaz. "
+               "Biçim isteği yalnızca görünür görevi değiştirir. KAPSAM satırlarına sohbet metni ekleme.")
             + (f"\n\nEk müzakere kayıtları: {records}" if records != "{}" else "")
         )
 
@@ -1499,6 +1741,16 @@ class DiscussionWorker(QThread):
         self._check_stop()
         if not text or not text.strip():
             raise SummaryFailed("Özet modeli boş yanıt döndürdü.")
+        diagnostics = {}
+        text, review_notes = plan_review(text, requirements, require_default_sections=not self.plan_format_note,
+                                         diagnostics=diagnostics)
+        if open_questions := self.unanswered_user_question_ids():
+            review_notes.append("Tartışmada yanıtı doğrulanmamış kullanıcı soruları: " + ", ".join(open_questions))
+        if not text:
+            raise SummaryFailed("Özet modeli uygulama görevi döndürmedi.")
+        self.plan_review_diagnostics = diagnostics
+        if review_notes:
+            evidence += f"\n\n{PLAN_REVIEW_HEADING}\n\n" + "\n".join(f"- {note}" for note in review_notes)
         consensus_ids = [a["id"] for a in self.decision_assessments() if a["consensus"]]
         verification = ("Kayıtlardan doğrulanmış uzlaşı: " + ", ".join(consensus_ids) + ".") if consensus_ids else "Kayıtlardan doğrulanmış uzlaşı YOK."
         notice = (f"> **Sistem doğrulaması:** {verification} Aşağıdaki bölüm model önerisidir; "

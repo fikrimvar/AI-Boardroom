@@ -6,7 +6,7 @@ import unittest
 from ai_boardroom.config import (DEFAULT_CONFIG, PAID_PLAN_CRITIC, PAID_PLAN_MODELS, PAID_PLAN_MODERATOR,
                                 PAID_PLAN_SONNET, PAID_PLAN_TERRA, apply_paid_plan_preset, apply_technical_plan_preset)
 from ai_boardroom.orchestrator import DiscussionWorker, SummaryFailed
-from ai_boardroom.plan_options import filter_code_blocks
+from ai_boardroom.plan_options import filter_code_blocks, plan_review
 from ai_boardroom.routing import PolicyError, RequestPacer
 
 
@@ -159,7 +159,7 @@ class PaidPlanTests(unittest.TestCase):
         self.assertIn("Kaynak kod", self.calls[4]["prompt"])
         for required in ("somut çıktıyı", "Adımları bağımlılık sırasına koy", "gözlemlenebilir beklenen sonuçla",
                          "bağlantı kapalıyken", "ayrı adım numarası verme", "Emir kipi kullan",
-                         "teknoloji yığınını", "açıkça kapsam dışı bırak", "Kullan, Yap, Yapma ve Doğrula"):
+                         "teknoloji yığınını", "açıkça kapsam dışı bırak", "\n## Kullan\n## Yap\n## Yapma\n## Doğrula\n"):
             self.assertIn(required, self.calls[4]["prompt"])
         self.assertIn("Kullanıcının adım ve risk sınırlarına öncelik ver.", self.calls[4]["prompt"])
         records = json.loads(self.calls[4]["prompt"].split("Ek müzakere kayıtları: ", 1)[1])
@@ -267,6 +267,139 @@ class PaidPlanTests(unittest.TestCase):
         self.assertEqual(len(excerpt), 2400)
         self.assertIn("Kullanıcı risk istediyse istenen sayıda somut risk yaz.", prompt)
 
+    def test_plan_review_preserves_coverage_across_default_and_custom_formats(self):
+        cases = (
+            (True, "## Kullan\nYerel SQLite kullanın.\n## Yap\nOturumu çevrimdışı başlatın.\n"
+                   "## Yapma\nHarici servis eklemeyin.\n## Doğrula\nOturumu çevrimdışı açın.",
+             "Kullan | Yerel SQLite kullanın.", "Doğrula | Oturumu çevrimdışı açın."),
+            (False, "Masa başında beş dakika kâğıt üzerinde çalışın. Sonucu üç doğru eşleştirmeyle doğrulayın.",
+             "Metin | beş dakika kâğıt üzerinde çalışın", "Metin | üç doğru eşleştirmeyle doğrulayın"),
+        )
+        for default_format, task, goal, acceptance in cases:
+            with self.subTest(default_format=default_format):
+                answer = (task + "\n### **---PLAN-KONTROL---**\n"
+                          f"**KAPSAM:** K0 | KARSILANDI | {goal}\n"
+                          f"KAPSAM: K1 | KARSILANDI | {acceptance}")
+                result = plan_review(answer, {"K0": "Hedef", "K1": "Madde"}, default_format)
+                self.assertEqual(result, (task, []))
+
+    def test_plan_review_accepts_turkish_statuses_and_text_casing(self):
+        task = ("## KULLANIM\nYerel bir dosya kullanın.\n## YAP\nİnternet kapalıyken açın.\n"
+                "## YAPMA\nSunucu eklemeyin.\n## DOĞRULA\nÖrnek kaydı açın.\n"
+                "KULLANICI KARARI BEKLİYOR. İLK SÜRÜM ORTAMI SEÇİLMELİ.")
+        cases = (
+            (("KARŞILANDI", "AÇIK", "BİLGİ"), "internet kapalıyken açın."),
+            (("KARSILANDI", "ACIK", "BILGI"), "i\u0307nternet kapalıyken açın."),
+        )
+        for statuses, quote in cases:
+            with self.subTest(statuses=statuses):
+                covered, pending, info = statuses
+                answer = (task + "\n---PLAN-KONTROL---\n"
+                          f"KAPSAM: K0 | {covered} | Yap | {quote}\n"
+                          f"KAPSAM: K1 | {pending} | ilk sürüm ortamı seçilmeli.\n"
+                          f"KAPSAM: M1 | {info} | Bu mesaj yalnızca örnek içeriyor.")
+                result = plan_review(answer, {"K0": "Hedef", "K1": "Madde", "M1": "Not"}, True)
+                self.assertEqual(result, (task, ["Kullanıcı kararı bekliyor (K1): ilk sürüm ortamı seçilmeli."]))
+
+    def test_plan_review_accepts_polite_headings_and_quoted_evidence(self):
+        task = ("Kullanın:\nYerel bir dosya kullanın.\n## Yapın:\n1. Oturumu çevrimdışı başlatın.\n"
+                "## Yapmayın:\nHarici servis eklemeyin.\n## Doğrulayın:\nOturumu çevrimdışı açın.")
+        answer = (task + "\n---PLAN-KONTROL---\n"
+                  'KAPSAM: K0 | KARŞILANDI | Kullanın: | "Yerel bir dosya kullanın."\n'
+                  "KAPSAM: K1 | KARŞILANDI | Yap #1 | 'Oturumu çevrimdışı başlatın.'\n"
+                  "KAPSAM: K2 | KARŞILANDI | Yapmayın | “Harici servis eklemeyin.”\n"
+                  'KAPSAM: K3 | KARŞILANDI | Doğrulayın | "Oturumu çevrimdışı açın."\n'
+                  'KAPSAM: K4 | KARŞILANDI | Yapmayın | "Harici servis ekleyin."')
+        diagnostics = {}
+        clean, notes = plan_review(answer, dict.fromkeys((f"K{i}" for i in range(5)), "Madde"), True,
+                                   diagnostics=diagnostics)
+        self.assertEqual(clean, task)
+        self.assertEqual(notes, ["Plan bölümü, adımı veya alıntısı eşleşmedi: K4"])
+        self.assertEqual([check["result"] for check in diagnostics["checks"].values()],
+                         ["matched", "matched", "matched", "matched", "quote_not_at_location"])
+
+    def test_plan_review_separates_missing_block_records_sections_and_declared_gaps(self):
+        task = ("## Kullan\nYerel dosya kullanın.\n## Yap\n1. Fotoğraf ekleyin.\n2. Metni kopyalayın.\n"
+                "## Yapma\nFotoğraf eklemeyin.\n## Doğrula\nKopyayı kontrol edin.")
+        requirements = dict.fromkeys(("K0", "K1", "K2", "K3", "K4", "K5"), "Madde")
+        clean, notes = plan_review(task, requirements, True)
+        self.assertEqual(clean, task)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("Plan kontrol bloğu bulunamadı", notes[0])
+        answer = (task + "\n---PLAN-KONTROL---\n"
+                  "KAPSAM: K0 | KARŞILANDI | Yap #2 | Metni kopyalayın.\n"
+                  "KAPSAM: K1 | KARŞILANDI | Yap #1 | Fotoğraf eklemeyin.\n"
+                  "KAPSAM: K2 | KARŞILANDI | Yap #6 | Yerel dosya kullanın.\n"
+                  "KAPSAM: K3 | EKSİK | Çevrimdışı davranış tarif edilmedi.\n"
+                  "KAPSAM: K4 | KARŞILANDI | Yap\n"
+                  "KAPSAM: K4 | KARŞILANDI | Yap #2 | Metni kopyalayın.")
+        clean, notes = plan_review(answer, requirements, True)
+        self.assertEqual(clean, task)
+        self.assertEqual(notes, [
+            "Başkanın eksik bildirdiği istek (K3): Çevrimdışı davranış tarif edilmedi.",
+            "Kapsam kaydı eksik: K5",
+            "Kapsam kaydı hatalı veya yinelenmiş: K4",
+            "Plan bölümü, adımı veya alıntısı eşleşmedi: K1, K2",
+        ])
+        custom = "Katılımcılara basılı bir kontrol listesi verin."
+        answer = custom + "\n---PLAN-KONTROL---\nKAPSAM: K0 | KARŞILANDI | Metin | basılı bir kontrol listesi verin."
+        self.assertEqual(plan_review(answer, {"K0": "Hedef"}, False), (custom, []))
+
+    def test_plan_review_accepts_list_prefixes_delimiters_and_wrapped_ids(self):
+        task = "## Yap\n1. İstekleri kaydedin."
+        records = (
+            "KAPSAM: [K0] | KARŞILANDI | Yap 1 | İstekleri kaydedin.",
+            "* KAPSAM: #K1 | KARŞILANDI | Yap 1 | İstekleri kaydedin.",
+            "1. KAPSAM: K2 | KARŞILANDI | Yap 1 | İstekleri kaydedin.",
+            "KAPSAM | K3 | KARŞILANDI | Yap 1 | İstekleri kaydedin.",
+            "• **KAPSAM:** [#K4] | KARŞILANDI | Yap 1 | İstekleri kaydedin.",
+            "- KAPSAM | K5 | KARŞILANDI | Yap 1 | İstekleri kaydedin.",
+        )
+        diagnostics = {}
+        result = plan_review(task + "\n---PLAN-KONTROL---\n" + "\n".join(records),
+                             dict.fromkeys((f"K{i}" for i in range(len(records))), "Madde"), False,
+                             diagnostics=diagnostics)
+        self.assertEqual(result, (task, []))
+        self.assertEqual(diagnostics["invalid_line_count"], 0)
+        self.assertEqual(diagnostics["invalid_lines"], [])
+        self.assertTrue(all(record["result"] == "matched" for record in diagnostics["checks"].values()))
+
+    def test_plan_review_records_only_first_five_rejected_lines(self):
+        task = "İstekleri kaydedin."
+        rejected = ["  * KAPSAM: [K99] | BİLGİ | Bilinmeyen kimlik.",
+                    "KAPSAM K0 | BİLGİ | Ayırıcı eksik.",
+                    "KAPSAM2: K0 | BİLGİ | Etiket yanlış.",
+                    "KAPSAM | K#0 | BİLGİ | Kimlik yanlış.",
+                    "- Başka bir satır.", "Altıncı satır.", "Yedinci satır."]
+        diagnostics = {}
+        clean, notes = plan_review(task + "\n---PLAN-KONTROL---\n" + "\n".join(rejected) + "\n\n"
+                                   "KAPSAM: K0 | KARŞILANDI | Metin | İstekleri kaydedin.",
+                                   {"K0": "Hedef"}, False, diagnostics=diagnostics)
+        self.assertEqual(clean, task)
+        self.assertEqual(diagnostics["checks"]["K0"]["result"], "matched")
+        self.assertEqual(diagnostics["invalid_line_count"], 7)
+        self.assertEqual(diagnostics["invalid_lines"], rejected[:5])
+        self.assertEqual(len(notes), 1)
+
+    def test_plan_review_normalizes_step_locations_and_records_precise_failure_reasons(self):
+        task = ("Kullan:\nYerel bir dosya.\nYap:\n1. İstekleri kaydedin.\n2. Kararları yazın.\n"
+                "Yapma:\nVerileri dışarı göndermeyin.\nDoğrula:\nDosyayı açın.")
+        answer = (task + "\n---PLAN-KONTROL---\n"
+                  "KAPSAM: K0 | KARŞILANDI | Yap 1 | İstekleri kaydedin.\n"
+                  "KAPSAM: K1 | KARŞILANDI | Yap #1 | İstekleri kaydedin.\n"
+                  "KAPSAM: K2 | KARŞILANDI | Adım 1 | İstekleri kaydedin.\n"
+                  "KAPSAM: K3 | KARŞILANDI | Yap 3 | İstekleri kaydedin.\n"
+                  "KAPSAM: K4 | KARŞILANDI | Adım 1 | Kararları yazın.")
+        diagnostics = {}
+        clean, notes = plan_review(answer, dict.fromkeys((f"K{i}" for i in range(5)), "Madde"), True,
+                                   diagnostics=diagnostics)
+        self.assertEqual(clean, task)
+        self.assertEqual(notes, ["Plan bölümü, adımı veya alıntısı eşleşmedi: K3, K4"])
+        checks = diagnostics["checks"]
+        self.assertEqual([checks[f"K{i}"]["normalized_location"] for i in range(3)], ["yap #1"] * 3)
+        self.assertEqual([check["result"] for check in checks.values()],
+                         ["matched", "matched", "matched", "location_not_found", "quote_not_at_location"])
+
     def test_selected_output_limit_is_independent_of_plan_detail_and_extends_deadline(self):
         self.cfg["rounds"] = 1
         self.cfg["routing"]["paid_enabled"] = True
@@ -326,6 +459,40 @@ class PaidPlanTests(unittest.TestCase):
         question = worker.questions[0]
         self.assertEqual(question["answered_by"], self.cfg["personas"][1]["name"])
         self.assertIn(question["answer"], self.calls[-1]["prompt"])
+
+    def test_board_question_records_two_role_answers_in_one_round_and_sends_both_to_moderator(self):
+        self.cfg["routing"]["paid_enabled"] = True
+        self.cfg["rounds"] = 1
+
+        def answer(**request):
+            self.calls.append(request)
+            if request["system_prompt"] is None:
+                return {"text": "Uygulama görevi."}
+            if len(self.calls) == 1:
+                records = "YANIT: Q1 | Yerel arşiv oluşturun."
+            else:
+                records = ("YANIT: Q1 | Geri yüklemeyi test edin.\n"
+                           "YANIT: Q1 | Yinelenen metin.\nYANIT: Q99 | Kimlik geçersiz.")
+            return {"text": "Uygulama görüşü.\n---META---\nGÖRÜŞ: Arşiv | Yerel kayıt | Kurulum kolay\n" + records}
+
+        worker = self.worker(request_runner=answer)
+        worker.submit_user_message("Arşiv nasıl korunur?", question=True)
+        worker.run()
+        saved = worker.snapshot()
+        self.assertEqual(worker.session_status, "completed", worker.last_error)
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(worker.unanswered_user_question_ids(), [])
+        question = saved["questions"][0]
+        self.assertEqual(question["answer"], "Yerel arşiv oluşturun.")
+        self.assertEqual([reply["speaker"] for reply in question["answers"]],
+                         [persona["name"] for persona in self.cfg["personas"]])
+        self.assertEqual([reply["text"] for reply in question["answers"]],
+                         ["Yerel arşiv oluşturun.", "Geri yüklemeyi test edin."])
+        self.assertIn("Yerel arşiv oluşturun.", self.calls[-1]["prompt"])
+        self.assertIn("Geri yüklemeyi test edin.", self.calls[-1]["prompt"])
+        self.assertEqual(len(saved["meta_warnings"]), 2)
+        self.assertIn("yinelenen soru yanıtı (Q1)", saved["meta_warnings"][0])
+        self.assertIn("yanıt eşleştirilemedi (Q99)", saved["meta_warnings"][1])
 
     def test_first_round_truncation_can_retry_only_the_missing_role(self):
         self.cfg["rounds"] = 1

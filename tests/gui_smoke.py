@@ -315,6 +315,7 @@ def main():
                 assert window.worker.round_extensions[0]["participants"] == ["Eleştirmen"]
                 assert "Tek paragraf" in window.last_summary_md and "Odaklı ek değerlendirme" in window.last_summary_md
                 assert window.tabs.currentWidget() is window.plan_tab
+                assert window.plan_review_label.isVisible()
                 plan_text = window.summary_view.toPlainText()
                 assert "Çevrimdışı demo" in plan_text and "API kullanımı ve model değişimleri" not in plan_text
                 assert "Üzerinde uzlaşılan konular" not in plan_text and "Sistem doğrulaması" not in plan_text

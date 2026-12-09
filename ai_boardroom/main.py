@@ -26,7 +26,7 @@ from .plan_options import CODE_POLICIES, OUTPUT_LIMITS, PLAN_DETAILS, PROJECT_SC
 from .orchestrator import DiscussionWorker, SummaryWorker
 from .session_log import (new_session_dir, build_summary_report, build_tracking_html, load_session_report,
                           build_api_html, read_session_state, session_status_label, extract_application_task,
-                          load_history_views)
+                          load_history_views, extract_plan_review)
 from .routing import DEFAULT_ROUTING, RoutePolicy
 from .model_ui import ModelLibrary, ModelPicker
 from .activity_ui import ActivityPanel
@@ -476,7 +476,8 @@ class MainWindow(QMainWindow):
         self.user_input.setToolTip("Katılımcıların değerlendirmesini istediğiniz bir not, kısıt veya itiraz yazın.")
         self.user_input.returnPressed.connect(self.on_send_user_msg)
         send_btn = QPushButton("Gönder")
-        send_btn.setToolTip("Mesajı sıradaki modele iletir. Soru işaretiyle biten mesajlar yanıtı takip edilen soru olarak kaydedilir.")
+        send_btn.setToolTip("Mesajı sıradaki modele iletir. Soru işaretiyle biten mesajlar takip edilir.\n"
+                            "Bir öneriyi güncellemek için GÜNCELLE: D1 | yeni öneri | gerekçe biçimini kullanın.")
         self.send_btn = send_btn
         send_btn.setEnabled(False)
         send_btn.clicked.connect(self.on_send_user_msg)
@@ -582,6 +583,10 @@ class MainWindow(QMainWindow):
         self.plan_status_label.setObjectName("quiet")
         self.plan_status_label.setWordWrap(True)
         layout.addWidget(self.plan_status_label)
+        self.plan_review_label = QLabel("Bazı plan karşılıkları veya kullanıcı kararları inceleme bekliyor. Tam raporda Plan kontrol notları bölümünü açın.")
+        self.plan_review_label.setWordWrap(True)
+        self.plan_review_label.hide()
+        layout.addWidget(self.plan_review_label)
 
         self.summary_view = QTextBrowser()
         self.summary_view.setObjectName("readingView")
@@ -1673,6 +1678,7 @@ class MainWindow(QMainWindow):
         self.discussion_stack.setCurrentWidget(self.transcript_view)
         self.last_summary_md = ""
         self.last_plan_md = ""
+        self.plan_review_label.hide()
         self.full_report_btn.setChecked(False)
         self.full_report_btn.setEnabled(False)
         self.copy_task_btn.setEnabled(False)
@@ -1986,7 +1992,7 @@ class MainWindow(QMainWindow):
         selected = self.cancel_decision_combo.currentData()
         self.cancel_decision_combo.clear()
         for decision in state.get("decisions", []):
-            if decision["durum"] != "İPTAL":
+            if decision["durum"] == "AKTİF":
                 self.cancel_decision_combo.addItem(f"{decision['id']}: {decision['ozet']}", decision["id"])
         index = self.cancel_decision_combo.findData(selected)
         if index >= 0:
@@ -2112,6 +2118,7 @@ class MainWindow(QMainWindow):
         full_report = build_summary_report(project, transcript, summary, source_label, state=self.worker.snapshot())
         self.last_summary_md = full_report
         self.last_plan_md = extract_application_task(summary)
+        self.plan_review_label.setVisible(bool(extract_plan_review(summary)))
         self.full_report_btn.setChecked(False)
         self.full_report_btn.setEnabled(bool(self.last_plan_md))
         self.copy_task_btn.setEnabled(bool(self.last_plan_md))

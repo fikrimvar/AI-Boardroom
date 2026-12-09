@@ -67,6 +67,8 @@ Plan ayrıntısı anlatımın derinliğini belirler. Varsayılan madde veya keli
 
 > **Örnek konu:** İlk sürümde küçük bir yapılacaklar listesi uygulaması için kullanıcı hesabı zorunlu olmalı mı? Kullanım kolaylığı, veri güvenliği ve geliştirme maliyeti açısından değerlendirin.
 
+> **Gerçek hayat örnek çıktısı:** Uygulamanın 3 model ve insan müdahaleleriyle 5 turda ürettiği gerçek bir oturum raporunu — nihai **Kullan / Yap / Yapma / Doğrula** uygulama planı, plan kontrol notları, gerçekleşen API/maliyet dökümü ve tur tur tüm konuşmalarla birlikte — [ORNEK_RAPOR.md](ORNEK_RAPOR.md) dosyasında inceleyebilirsiniz.
+
 ## Modeller ve kullanım
 
 | Önerilen görev | OpenRouter model kimliği |
@@ -101,7 +103,7 @@ Uygulama ayrı bir veritabanı dosyası veya kurulu ayar dosyası gerektirmez; i
 
 ## Proje yapısı
 
-Bir oturumun arayüzden model çağrısına ve yerel rapora nasıl ulaştığını [Mimari ve Kod Bağlam Haritası](MIMARI.md), bilinen teknik borçları ve sonraki adımları ise [Yol Haritası](YOL_HARITASI.md) gösterir.
+Bir oturumun arayüzden model çağrısına ve yerel rapora nasıl ulaştığını [Mimari ve Kod Bağlam Haritası](MIMARI.md), bilinen teknik borçları ve sonraki adımları [Yol Haritası](YOL_HARITASI.md), uygulamanın gerçek bir senaryoda ürettiği uçtan uca çıktıyı ise [Örnek Oturum Raporu](ORNEK_RAPOR.md) gösterir.
 
 ```text
 ai_boardroom/  Masaüstü arayüzü, müzakere motoru, model yönlendirme ve kayıt

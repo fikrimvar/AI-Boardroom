@@ -12,6 +12,7 @@ from .plan_options import CODE_POLICIES, OUTPUT_LIMITS, PLAN_DETAILS, PROJECT_SC
 
 PLAN_SECTION_TITLE = "Nihai öneri ve uygulanabilir sonraki adımlar"
 PLAN_BODY_HEADING = "### Modelin önerisi — insan incelemesi gerekli"
+PLAN_REVIEW_HEADING = "## Plan kontrol notları"
 
 
 def extract_application_task(summary):
@@ -24,6 +25,11 @@ def extract_application_task(summary):
     if lines and lines[0].strip("#*_ ").casefold() == PLAN_SECTION_TITLE.casefold():
         lines.pop(0)
     return "\n".join(lines).strip()
+
+
+def extract_plan_review(summary):
+    evidence = summary.partition(f"\n## {PLAN_SECTION_TITLE}\n")[0]
+    return evidence.partition(f"\n{PLAN_REVIEW_HEADING}\n")[2].strip()
 
 
 SESSION_STATUS_LABELS = {
@@ -88,6 +94,16 @@ def cancellation_details(decision):
     actor = decision.get("cancelled_by")
     reason = (decision.get("cancellation") or "").partition("|")[2].strip()
     return " · ".join(part for part in (f"İptal eden {actor}" if actor else "", reason) if part)
+
+
+def question_answers(question):
+    """Read all recorded answers, falling back to the original single-answer schema."""
+    if "answers" in question:
+        return question["answers"]
+    if answer := question.get("answer"):
+        return [{"speaker": question.get("answered_by"), "round": question.get("answered_round"),
+                 "text": answer}]
+    return []
 
 
 def build_summary_report(project, transcript, summary_text, summary_source_label="Bilinmiyor", session_status="completed", state=None):
@@ -364,7 +380,10 @@ def _history_overview(state, task):
 
     lines = [_history_header(state, "Özet ve Plan").rstrip(), "", cost, "", "## Uygulama Planı", ""]
     if task:
-        lines.extend(["Plan, insan incelemesine sunulmuştur.", "", task])
+        lines.extend(["Plan, insan incelemesine sunulmuştur.", ""])
+        if notes := extract_plan_review(state.get("summary") or ""):
+            lines.extend(["**Plan kontrolü**", "", notes, ""])
+        lines.append(task)
     elif state.get("status") == "completed":
         lines.append("Bu kayıtta ayrı bir uygulama görevi bulunamadı.")
     else:
@@ -376,17 +395,24 @@ def _history_overview(state, task):
     assessments = {a["id"]: a for a in state.get("assessments", [])}
     if decisions:
         lines.extend(["", "## Kararlar ve öneriler", ""])
+        active, other = [], []
         for decision in decisions:
             assessment = assessments.get(decision["id"], {})
+            group = other
             if decision["durum"] == "İPTAL":
                 label = "İptal edildi"
-            elif assessment.get("consensus"):
-                label = "Ortak destek doğrulandı"
+            elif decision["durum"] == "YERİNİ BIRAKTI":
+                label = f"Yerini öneri {decision['replaced_by'][1:]} aldı"
+            elif assessment.get("review_required"):
+                label = "Yeniden inceleme bekliyor"
             elif assessment.get("opponents") or assessment.get("objections"):
                 label = "Görüş ayrılığı sürüyor"
             else:
-                label = "Ortak destek doğrulanmadı"
-            lines.append(f"- {escape(decision['ozet'])} — **{label}**")
+                group = active
+                label = "Ortak destek doğrulandı" if assessment.get("consensus") else "Aktif öneri · Ortak destek doğrulanmadı"
+            group.append(f"- {escape(decision['ozet'])} — **{label}**")
+        lines.extend(["### Aktif kararlar ve öneriler", "", *(active or ["Kayıt yok."]), "",
+                      "### Vazgeçilen, güncellenen veya inceleme bekleyenler", "", *(other or ["Kayıt yok."])])
 
     questions = state.get("questions", [])
     own_questions = [q for q in questions if q["from"] == "Sen"]
@@ -397,8 +423,13 @@ def _history_overview(state, task):
             for question in rows:
                 text = escape(question["text"])
                 if question["status"] == "answered":
-                    answer = escape(question.get("answer") or "Yanıt metni kaydedilmemiş.")
-                    lines.append(f"- {text} — **Yanıtlandı.** {answer}")
+                    lines.append(f"- {text} — **Yanıtlandı.**")
+                    answers = question_answers(question)
+                    for answer in answers:
+                        label = f"**{escape(answer['speaker'])}** — " if answer.get("speaker") else ""
+                        lines.append(f"  - {label}{escape(answer['text'])}")
+                    if not answers:
+                        lines.append("  - Yanıt metni kaydedilmemiş.")
                 else:
                     lines.append(f"- {text} — **Yanıt bekliyor.**")
     return "\n".join(lines)
@@ -481,12 +512,24 @@ def build_tracking_html(state):
         ["Kimlik", "Öneri", "Durum", "Ortak destek"],
         [(reference(d["id"], "Öneri"), d["ozet"], d["durum"],
           (cancellation_details(d) or "İptal") if d["durum"] == "İPTAL" else
+          f"Yerini {reference(d['replaced_by'], 'Öneri')} aldı" if d.get("replaced_by") else
+          "Yeniden inceleme bekliyor" if assessments.get(d["id"], {}).get("review_required") else
           "Son tam kurul turunda tüm katılımcılar destekledi" if assessments.get(d["id"], {}).get("consensus") else
           "Uzlaşı doğrulanmadı") for d in state.get("decisions", [])])
+    reviews = [d for d in state.get("decisions", []) if d["durum"] == "AKTİF"
+               and (d.get("pending_updates") or d.get("user_conflicts"))]
+    if reviews:
+        result += "<h3>Yeniden incelenecek öneriler</h3>" + table(
+            ["Öneri", "Kaynak", "İnceleme nedeni"],
+            [(reference(d["id"], "Öneri"), change["speaker"], "Gerekçesiz değişiklik önerisi: " + change["text"])
+             for d in reviews for change in d.get("pending_updates", [])]
+            + [(reference(d["id"], "Öneri"), conflict["reference"], "Kullanıcı isteğiyle olası çelişki: " + conflict["text"])
+               for d in reviews for conflict in d.get("user_conflicts", [])])
     result += "<h3>Sorular ve yanıtlar</h3>" + table(
         ["Kimlik", "Soran", "Muhatap", "Soru", "Durum", "Yanıt"],
         [(reference(q["id"], "Soru"), q["from"], q["to"], q["text"],
-          "Yanıtlandı" if q["status"] == "answered" else "Açık", q["answer"])
+          "Yanıtlandı" if q["status"] == "answered" else "Açık",
+          " / ".join(f"{a['speaker']}: {a['text']}" if a.get("speaker") else a["text"] for a in question_answers(q)))
          for q in state.get("questions", [])])
     result += "<h3>İtirazlar</h3>" + table(
         ["Kimlik", "Öneri", "Katılımcı", "Gerekçe", "Durum", "Çözüm"],
