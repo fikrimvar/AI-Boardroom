@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -12,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QColor, QFontDatabase, QFont, QPalette
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QCheckBox, QDialogButtonBox, QLineEdit, QMessageBox
+from PyQt6.QtWidgets import QApplication, QCheckBox, QDialogButtonBox, QLineEdit, QMessageBox, QPushButton
 from ai_boardroom import config
 from ai_boardroom import main as ui
 from ai_boardroom import orchestrator
@@ -209,6 +210,38 @@ def main():
                 ui.QDesktopServices.openUrl = lambda url: (urls.append(url.toString()) or True)
                 window.model_library.open_selected()
                 assert urls[0].startswith("https://openrouter.ai/demo/")
+                paid_cfg = deepcopy(cfg)
+                config.apply_paid_plan_preset(paid_cfg)
+                paid_catalog = catalog_with_reserve()
+                paid_entry = next(entry for entry in paid_catalog["models"] if entry["tier"] == "paid")
+                paid_catalog["models"].extend({**paid_entry, "id": model, "name": model} for model in config.PAID_PLAN_MODELS)
+                with patch.object(ui, "load_config", return_value=paid_cfg), patch.object(model_ui, "cached_catalog", return_value=paid_catalog):
+                    paid_window = ui.MainWindow()
+                try:
+                    paid_window.show()
+                    paid_window.open_details_tab(paid_window.settings_tab)
+                    assert paid_window.team_preset_combo.count() == 3 and paid_window.load_team_preset_btn.isVisible()
+                    assert paid_window.summary_model_input.text() == config.PAID_PLAN_MODERATOR
+                    assert paid_window.model_library.table.rowCount() == 12
+                    assert all(paid_window.model_library.table.item(row, 3).text() == "1M token: giriş $1 / çıkış $2"
+                               for row in range(12))
+                    for index, preset in enumerate(config.PLAN_TEAM_PRESETS.values()):
+                        paid_window.team_preset_combo.setCurrentIndex(index)
+                        paid_window.load_team_preset_btn.click()
+                        assert tuple(row.model_input.text() for row in paid_window.persona_rows) == preset["models"]
+                        assert paid_window.summary_model_input.text() == preset["chair"]
+                        assert paid_window.rounds_spin.value() == 2
+                        assert paid_window.plan_detail_combo.currentData() == "balanced"
+                    roster = [row.to_dict() for row in paid_window.persona_rows]
+                    buttons = {button.text(): button for button in paid_window.chair_shortcuts.findChildren(QPushButton)}
+                    for label, model in config.PLAN_CHAIR_SHORTCUTS:
+                        assert buttons[label].isVisible()
+                        buttons[label].click()
+                        assert paid_window.summary_model_input.text() == model
+                    assert [row.to_dict() for row in paid_window.persona_rows] == roster
+                    assert not paid_window.allow_paid_check.isChecked() and paid_window.worker is None
+                finally:
+                    paid_window.close()
                 # A paid key alone must never enable a paid run.
                 window.usage_mode_combo.setCurrentIndex(1)
                 window.paid_key_inputs["openrouter"].setText("separate-paid-demo-key")

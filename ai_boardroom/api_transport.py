@@ -31,7 +31,7 @@ class RemoteCallError(RuntimeError):
 
 
 def call_provider(provider, model, prompt, key, system_prompt=None, mode="free", max_output_tokens=None,
-                  reasoning_enabled=None, timeout_seconds=60, **unused):
+                  reasoning_enabled=None, timeout_seconds=60, reasoning_effort=None, **unused):
     """Pure SDK adapter. Credentials never enter logs/files or the return value."""
     client = None
     try:
@@ -67,8 +67,13 @@ def call_provider(provider, model, prompt, key, system_prompt=None, mode="free",
                 options["extra_body"] = {"provider": {"max_price": {"prompt": 0, "completion": 0}}}
             if provider == "openrouter" and max_output_tokens is not None:
                 options["max_tokens"] = max_output_tokens
-            if provider == "openrouter" and mode == "paid" and reasoning_enabled is not None:
-                options["extra_body"] = {"reasoning": {"enabled": reasoning_enabled}}
+            if provider == "openrouter" and mode == "paid":
+                if reasoning_enabled is False:
+                    options["extra_body"] = {"reasoning": {"enabled": False}}
+                elif reasoning_effort is not None:
+                    options["extra_body"] = {"reasoning": {"effort": reasoning_effort}}
+                elif reasoning_enabled is not None:
+                    options["extra_body"] = {"reasoning": {"enabled": reasoning_enabled}}
             response = client.chat.completions.create(model=model, messages=messages, **options)
             usage = getattr(response, "usage", None)
             return {"text": response.choices[0].message.content, "actual_model": getattr(response, "model", None),
@@ -117,7 +122,8 @@ def _stop_child(process):
 
 
 def run_request(provider, model, prompt, key, system_prompt=None, mode="free", timeout_seconds=60,
-                cancel_event=None, skip_event=None, _target=None, max_output_tokens=None, reasoning_enabled=None):
+                cancel_event=None, skip_event=None, _target=None, max_output_tokens=None, reasoning_enabled=None,
+                reasoning_effort=None):
     """Deadline includes startup/import/connect/read, even while a server sends keepalive bytes.
 
     A child is joined/killed before any response, timeout or cancellation reaches the caller.
@@ -138,6 +144,8 @@ def run_request(provider, model, prompt, key, system_prompt=None, mode="free", t
         payload["max_output_tokens"] = max_output_tokens
     if reasoning_enabled is not None:
         payload["reasoning_enabled"] = reasoning_enabled
+    if reasoning_effort is not None:
+        payload["reasoning_effort"] = reasoning_effort
     process = context.Process(target=_target or _child_entry, args=(sender, payload), daemon=True)
     deadline = time.monotonic() + float(timeout_seconds)
     message = None

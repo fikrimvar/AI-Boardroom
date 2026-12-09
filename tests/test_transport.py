@@ -1,3 +1,4 @@
+import json
 import multiprocessing
 import threading
 import time
@@ -34,10 +35,14 @@ def sdk_child(connection, payload):
         def create(**request):
             if request["model"] == "error:free":
                 raise RuntimeError("429 SDK error includes dummy-not-real")
-            assert request["extra_body"]["provider"]["max_price"] == {"prompt": 0, "completion": 0}
+            if payload["mode"] == "free":
+                assert request["extra_body"] == {"provider": {"max_price": {"prompt": 0, "completion": 0}}}
+                content = "SDK yanıtı"
+            else:
+                content = json.dumps({field: request.get(field) for field in ("extra_body", "max_tokens")})
             return types.SimpleNamespace(model="actual/sdk-model", usage=types.SimpleNamespace(
                 prompt_tokens=10, completion_tokens=20, cost=0), choices=[types.SimpleNamespace(
-                message=types.SimpleNamespace(content="SDK yanıtı"), finish_reason="stop")])
+                message=types.SimpleNamespace(content=content), finish_reason="stop")])
         return types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create)), close=lambda: None)
     sys.modules["openai"] = types.SimpleNamespace(OpenAI=factory)
     api_transport._child_entry(connection, payload)
@@ -107,12 +112,26 @@ class TransportTests(unittest.TestCase):
         self.assertFalse(multiprocessing.active_children())
 
     def test_real_child_entry_runs_adapter_and_returns_usage_without_credentials(self):
-        result = self.request(sdk_child, timeout_seconds=4)
+        result = self.request(sdk_child, timeout_seconds=4, reasoning_effort="low")
         self.assertEqual(result["text"], "SDK yanıtı")
         self.assertEqual(result["actual_model"], "actual/sdk-model")
         self.assertEqual(result["prompt_tokens"], 10)
         self.assertNotIn("dummy-not-real", str(result))
         self.assertFalse(multiprocessing.active_children())
+
+    def test_openrouter_paid_reasoning_effort_crosses_process_boundary_and_respects_disable(self):
+        cases = (
+            (None, "low", {"reasoning": {"effort": "low"}}),
+            (True, "medium", {"reasoning": {"effort": "medium"}}),
+            (False, "medium", {"reasoning": {"enabled": False}}),
+            (True, None, {"reasoning": {"enabled": True}}),
+            (None, None, None),
+        )
+        for enabled, effort, extra_body in cases:
+            with self.subTest(enabled=enabled, effort=effort):
+                result = self.request(sdk_child, timeout_seconds=4, mode="paid", max_output_tokens=16000,
+                                      reasoning_enabled=enabled, reasoning_effort=effort)
+                self.assertEqual(json.loads(result["text"]), {"extra_body": extra_body, "max_tokens": 16000})
 
     def test_real_child_error_does_not_return_raw_sdk_secret(self):
         with self.assertRaises(RemoteCallError) as raised:

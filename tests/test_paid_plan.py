@@ -4,7 +4,8 @@ import queue
 import unittest
 
 from ai_boardroom.config import (DEFAULT_CONFIG, PAID_PLAN_CRITIC, PAID_PLAN_MODELS, PAID_PLAN_MODERATOR,
-                                PAID_PLAN_SONNET, PAID_PLAN_TERRA, apply_paid_plan_preset, apply_technical_plan_preset)
+                                PAID_PLAN_SONNET, PAID_PLAN_TERRA, apply_paid_plan_preset, apply_plan_team_preset,
+                                apply_technical_plan_preset)
 from ai_boardroom.orchestrator import DiscussionWorker, SummaryFailed
 from ai_boardroom.plan_options import filter_code_blocks, plan_review
 from ai_boardroom.routing import PolicyError, RequestPacer
@@ -83,8 +84,11 @@ class PaidPlanTests(unittest.TestCase):
         planner, architect = self.cfg["personas"]
         self.assertNotIn(PAID_PLAN_SONNET, {planner["model"], architect["model"], self.cfg["summary_model"]})
         self.assertNotIn(PAID_PLAN_TERRA, {planner["model"], architect["model"], self.cfg["summary_model"]})
-        for participant_model, moderator_model in ((PAID_PLAN_SONNET, PAID_PLAN_TERRA),
-                                                   (PAID_PLAN_TERRA, PAID_PLAN_SONNET)):
+        choices = [(PAID_PLAN_SONNET, PAID_PLAN_TERRA), (PAID_PLAN_TERRA, PAID_PLAN_SONNET)]
+        choices.extend((model, model) for model in sorted(PAID_PLAN_MODELS - {planner["model"], architect["model"],
+                                                                           PAID_PLAN_MODERATOR, PAID_PLAN_SONNET,
+                                                                           PAID_PLAN_TERRA}))
+        for participant_model, moderator_model in choices:
             with self.subTest(participant=participant_model, moderator=moderator_model):
                 self.calls.clear()
                 architect["model"] = participant_model
@@ -96,6 +100,33 @@ class PaidPlanTests(unittest.TestCase):
                 self.assertEqual(worker.role_models[architect["name"]]["actual_model"], participant_model)
                 self.assertIn(moderator_model, worker.summary_source)
                 self.assertFalse(any(call.get("reasoning_enabled") is False for call in self.calls))
+
+    def test_team_presets_apply_explicit_rosters_without_changing_billing_or_token_controls(self):
+        cases = (
+            ("economy", ("google/gemini-3.1-flash-lite", "anthropic/claude-haiku-5.5", "openai/gpt-5.4-mini",
+                         "openai/gpt-6.2-sol"), "individual"),
+            ("technical", ("openai/gpt-6.1-terra", "anthropic/claude-sonnet-5.5", "openai/gpt-6.2-sol",
+                           "google/gemini-4-neon"), "small_team"),
+            ("expert", ("google/gemini-4-neon", "anthropic/claude-opus-5.5", "openai/gpt-6.2-sol",
+                        "anthropic/claude-opus-5.5"), "organization"),
+        )
+        for paid_enabled in (False, True):
+            for key, models, scale in cases:
+                with self.subTest(preset=key, paid_enabled=paid_enabled):
+                    cfg = deepcopy(self.cfg)
+                    cfg["routing"]["paid_enabled"] = paid_enabled
+                    routing_before = deepcopy(cfg["routing"])
+                    cfg["discussion_options"] = {"scale": "organization", "code": "plan_only",
+                                                 "detail": "detailed", "output_limit": 16000}
+                    apply_plan_team_preset(cfg, key)
+                    self.assertEqual(cfg["routing"], routing_before)
+                    self.assertEqual(cfg["rounds"], 2)
+                    self.assertEqual(cfg["summary_provider"], "openrouter")
+                    self.assertEqual([p["name"] for p in cfg["personas"]], ["Planlayıcı", "Mimar", "Ürün-UX"])
+                    self.assertEqual(tuple([p["model"] for p in cfg["personas"]] + [cfg["summary_model"]]), models)
+                    self.assertTrue(set(models) <= PAID_PLAN_MODELS)
+                    self.assertEqual(cfg["discussion_options"], {"scale": scale, "code": "plan_only",
+                                                                 "detail": "balanced", "output_limit": 16000})
 
     def test_technical_preset_keeps_billing_policy_and_calls_the_chair_after_approval(self):
         routing_before = deepcopy(self.cfg["routing"])
@@ -423,6 +454,35 @@ class PaidPlanTests(unittest.TestCase):
         worker.call_llm(architect, [], 2)
         self.assertEqual([call["max_output_tokens"] for call in self.calls], [8000, 6000, 16000])
 
+    def test_reasoning_models_use_profile_budgets_and_chair_effort_on_paid_requests(self):
+        self.cfg["routing"]["paid_enabled"] = True
+        haiku = "anthropic/claude-haiku-5.5"
+        higher_tier = ("google/gemini-4-neon", "anthropic/claude-opus-5.5", "openai/gpt-6.2-astra",
+                       "anthropic/claude-fable-5.2", "openai/gpt-6.2-sol")
+        for detail in ("balanced", "detailed"):
+            for model in (haiku, *higher_tier):
+                with self.subTest(detail=detail, model=model):
+                    self.calls.clear()
+                    worker = self.worker(discussion_options={"detail": detail})
+                    worker.call_llm({**self.cfg["personas"][0], "model": model}, [], 1)
+                    worker.completed_rounds = worker.rounds
+                    worker.synthesize(model=model)
+                    participant_limit = 8000 if detail == "balanced" else 12000 if model == haiku else 16000
+                    self.assertEqual([call["max_output_tokens"] for call in self.calls],
+                                     [participant_limit, participant_limit if model == haiku else 16000])
+                    self.assertEqual([call.get("reasoning_effort") for call in self.calls],
+                                     ["low", "low"] if model == haiku else [None, "medium"])
+                    self.assertTrue(all(call.get("reasoning_enabled") is None for call in self.calls))
+                    self.assertEqual(worker.api_calls[-1]["output_token_limit"], self.calls[-1]["max_output_tokens"])
+
+    def test_explicit_tavan_is_applied_to_a_high_reasoning_chair(self):
+        self.cfg["routing"]["paid_enabled"] = True
+        worker = self.worker(discussion_options={"detail": "detailed", "output_limit": 8000})
+        worker.completed_rounds = worker.rounds
+        worker.synthesize(model="google/gemini-4-neon")
+        self.assertEqual(self.calls[0]["max_output_tokens"], 8000)
+        self.assertEqual(self.calls[0]["reasoning_effort"], "medium")
+
     def test_unanswered_user_question_stays_open_until_a_role_replies(self):
         self.cfg["routing"]["paid_enabled"] = True
         self.cfg["rounds"] = 1
@@ -574,7 +634,7 @@ class PaidPlanTests(unittest.TestCase):
 
         worker.round_paused.connect(review)
         worker.run()
-        self.assertEqual(seen, [(0, ["Planlayıcı"], {second, third, PAID_PLAN_SONNET, PAID_PLAN_TERRA})])
+        self.assertEqual(seen, [(0, ["Planlayıcı"], PAID_PLAN_MODELS - {first})])
         self.assertEqual(worker.session_status, "completed", worker.last_error)
         self.assertEqual([call["model"] for call in self.calls], [first, third])
         self.assertIn("iki doğal cümle", self.calls[0]["prompt"])

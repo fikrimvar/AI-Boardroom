@@ -26,9 +26,9 @@ AI-Boardroom, farklı yapay zekâ modellerini aynı tartışma panelinde bir ara
 
 1. **Kurulu oluşturun.** Mimar, Eleştirmen veya Ürün Tasarımcısı gibi roller seçin. Her role bir model ve görev verin.
 2. **İlk turu başlatın.** Katılımcılar sırayla konuşur. İlk başarılı yanıtı veren model ilgili role sabitlenir.
-3. **Turlar arasında yön verin.** Program sonraki tur için bekler. Bir not ekleyebilir, **Soru Sor** ile yanıtı takip edilen bir soru yöneltebilir veya **İtiraz Gönder** ile bir itiraz bırakabilirsiniz. Kullanıcı soruları açıkken plan isterseniz program uyarır.
-4. **Görüşleri karşılaştırın.** Her katılımcı bir önceki turun aynı konuşma kaydını alır. Bu turda gelen yeni yanıtlar ayrıca eklenir. Açık sorular, itirazlar ve görüş değişiklikleri **Müzakere Takibi** bölümünde görülebilir.
-5. **Planı isteyin veya ek tur açın.** Seçilen turlar tamamlanınca uygulama bekler. **Planı Hazırla**, kullanılacak araçları, uygulama adımlarını, kapsam dışı işleri ve kabul kontrollerini içeren bir görev metni çıkarır. Varsayılan düzen **Kullan**, **Yap**, **Yapma** ve **Doğrula**. İsterseniz “tek paragraf” gibi bir biçim notu yazabilirsiniz.
+3. **Turlar arasında yön verin.** Program sonraki tur için bekler. Bir not ekleyebilir, **Soru Sor** ile tüm kurulun yanıtlayabildiği takip edilen bir soru yöneltebilir, **İtiraz Gönder** ile itiraz bırakabilir veya `GÜNCELLE: D1 | yeni öneri | gerekçe` biçimiyle mevcut bir öneriyi güncelleyebilirsiniz. Kullanıcı soruları açıkken plan isterseniz program uyarır.
+4. **Görüşleri karşılaştırın.** Her katılımcı bir önceki turun aynı konuşma kaydını alır. Bu turda gelen yeni yanıtlar ayrıca eklenir. Açık sorular, itirazlar, öneri güncellemeleri ve görüş değişiklikleri **Müzakere Takibi** bölümünde görülebilir.
+5. **Planı isteyin veya ek tur açın.** Seçilen turlar tamamlanınca uygulama bekler. **Planı Hazırla**, kullanılacak araçları, uygulama adımlarını, kapsam dışı işleri ve kabul kontrollerini içeren bir görev metni çıkarır. Varsayılan düzen **Kullan**, **Yap**, **Yapma** ve **Doğrula**. İsterseniz “tek paragraf” gibi bir biçim notu yazabilirsiniz. Uygulama planı teslim etmeden önce başlangıç şartlarının ve kullanıcı müdahalelerinin plandaki karşılıklarını otomatik denetler; eksik veya kullanıcı kararı bekleyen noktalar varsa inceleme notu gösterir.
 6. **Ek turu yönlendirin.** **Ek Tur Aç** ile kısa bir soru yazabilir ve yanıt verecek rolleri seçebilirsiniz. Tüm roller katılırsa tam kurul turu, bir kısmı katılırsa odaklı ek değerlendirme kaydedilir. Uzlaşı son tam kurul turundaki desteğe göre hesaplanır. Sonradan gelen karşı görüşler ve açık itirazlar da hesaba katılır.
 
 Sabit model sonraki bir turda yanıt veremezse diğer katılımcılar sırayla denenir. Eksik turda **Eksik Yanıtları Dene** ile aynı modeli yeniden çağırabilir veya **Modeli Devret** ile uygun bir aday seçebilirsiniz. Başarılı devir, eski ve yeni model kimlikleriyle kayda girer. Her modelin görüşü kendi adına izlenir.
@@ -71,33 +71,40 @@ python -m ai_boardroom
 
 **Baslat.bat** ile açın. Yeni kurulumda ücretli plan kadrosu hazır gelir ve çağrı izni kapalıdır. Eski bir profil için **API Ayarları → Ücretli Plan Kadrosunu Kur** düğmesini kullanın. Gerçek kullanım için **Ücretli API Anahtarları** bölümünde OpenRouter anahtarını girin, **Ücretli API çağrılarına izin ver** seçeneğini açın ve ayarları kaydedin.
 
-**Ayarlar** içinde başkanı **Başkan Modelini Seç**, her katılımcıyı ise kendi **Model Seç** düğmesiyle belirleyin. Model Kütüphanesi'ndeki beş plan modeli her iki görev için de seçilebilir. Aynı modele farklı roller verebilirsiniz. Başlangıçta Gemini Flash Lite ve Claude Haiku tartışır, GPT‑5.4 mini planı hazırlar.
+**Ayarlar** içinde başkanı **Başkan Modelini Seç**, her katılımcıyı ise kendi **Model Seç** düğmesiyle belirleyin. Model Kütüphanesi'ndeki plan modelleri her iki görev için de seçilebilir. Aynı modele farklı roller verebilirsiniz. Yeni kurulumda Gemini Flash Lite ve Claude Haiku 4.5 tartışır, GPT‑5.4 mini planı hazırlar.
 
 **Tartışma** ekranında konuyu, **Proje ölçeği**, **Kod örneği** ve **Plan ayrıntısı** seçeneklerini belirleyin. Varsayılanlar **Bireysel**, **Yalnızca plan** ve **Otomatik**. Otomatik ayrıntı, bireysel projede kısa, küçük ekipte dengeli, kurumsal projede ayrıntılı yanıt ister. Seçimler oturum kaydına eklenir.
 
 Plan ayrıntısı anlatımın derinliğini belirler. Varsayılan madde veya kelime sayısı yoktur. Konuda belirttiğiniz adım ve risk sınırları önceliklidir.
 
-Ücretli plan kadrosunda **Yanıt tavanı** seçeneğiyle başlangıç tavanını **8.000**, **16.000**, **32.000** veya **64.000** token olarak belirleyebilirsiniz. **Otomatik**, ayrıntı düzeyini ve görevi kullanır. Yanıt kesilirse **Tavanı Artır ve Dene** yalnızca eksik rolleri yeniden çağırır. Plan kesilirse **Tavanı Artır ve Planı Dene** kayıtlı tartışmadan yeni plan ister. Tekrarlanan kesilmelerde tavan 64.000 tokene kadar yükselir. Geniş tavanlarda modelin yanıt süresi de artırılır. Gerçekleşen kullanım ve her isteğin tavanı **API Kullanımı / Bakiye** bölümünde görünür.
+Ücretli plan kadrosunda **Yanıt tavanı** seçeneğiyle başlangıç tavanını **8.000**, **16.000**, **32.000** veya **64.000** token olarak belirleyebilirsiniz. **Otomatik**, modeli, ayrıntı düzeyini ve görevi kullanır. Yanıt kesilirse **Tavanı Artır ve Dene** yalnızca eksik rolleri yeniden çağırır. Plan kesilirse **Tavanı Artır ve Planı Dene** kayıtlı tartışmadan yeni plan ister. Tekrarlanan kesilmelerde tavan 64.000 tokene kadar yükselir. Geniş tavanlarda modelin yanıt süresi de artırılır. Gerçekleşen kullanım ve her isteğin tavanı **API Kullanımı / Bakiye** bölümünde görünür.
 
 > **Örnek konu:** İlk sürümde küçük bir yapılacaklar listesi uygulaması için kullanıcı hesabı zorunlu olmalı mı? Kullanım kolaylığı, veri güvenliği ve geliştirme maliyeti açısından değerlendirin.
 
-> **Gerçek hayat örnek çıktısı:** Uygulamanın 3 model ve insan müdahaleleriyle 5 turda ürettiği gerçek bir oturum raporunu — nihai **Kullan / Yap / Yapma / Doğrula** uygulama planı, plan kontrol notları, gerçekleşen API/maliyet dökümü ve tur tur tüm konuşmalarla birlikte — [ORNEK_RAPOR.md](ORNEK_RAPOR.md) dosyasında inceleyebilirsiniz.
+### Gerçek hayat örnek çıktıları (Model kadrosu karşılaştırması)
+
+Aynı konu, aynı 5 tur ve aynı 4 insan müdahalesiyle çalıştırılmış iki gerçek oturum raporunu — nihai **Kullan / Yap / Yapma / Doğrula** planı, plan kontrolü, API/maliyet dökümü ve tur tur tüm konuşmalarla birlikte — yan yana karşılaştırabilirsiniz:
+
+| Rapor | Kadro (Tartışma → Başkan) | Öne çıkan fark |
+| --- | --- | --- |
+| [ORNEK_RAPOR_GIRIS.md](ORNEK_RAPOR_GIRIS.md) | Giriş/standart kadro (`Flash Lite` · `Haiku 4.5` · `GPT‑5.4 mini` → **`GPT‑5.4 mini`**) | Sade MVP planı; 40 takip uyarısı, 9/14 plan kontrol eşleşmesi |
+| [ORNEK_RAPOR_UZMAN_BASKAN.md](ORNEK_RAPOR_UZMAN_BASKAN.md) | **Ekonomik · Uzman Başkan** (`Flash Lite` · `Haiku 5.5` · `GPT‑5.4 mini` → **`GPT‑6.2 Sol`**) | Üretim düzeyinde ayrıntılı plan; 28 takip uyarısı, 2 karar güncellemesi, 5 görüş değişikliği ve **15/15 sıfır uyarılı plan kontrolü** *(tekrarsız normal 5 tur maliyeti ~`$0,15`)* |
 
 ## Modeller ve kullanım
 
-| Önerilen görev | OpenRouter model kimliği |
-| --- | --- |
-| Planlayıcı | `google/gemini-3.1-flash-lite` |
-| Eleştirmen | `anthropic/claude-haiku-4.5` |
-| Moderatör | `openai/gpt-5.4-mini` |
-| Ayrıntılı teknik değerlendirme · Mimar / Eleştirmen | `anthropic/claude-sonnet-5.5` |
-| Çok bileşenli proje · Moderatör / Planlayıcı | `openai/gpt-5.6-terra` |
+**Ayarlar → Hazır Ekip Önayarı → Ekibi Yükle** yoluyla üç kadrodan birini seçin.
 
-Model Kütüphanesi plan kadrosundaki metin modellerini ve katalog fiyatlarını gösterir. Sonnet 5.5 ve GPT‑5.6 Terra, seçtiğiniz role atadığınızda devreye girer. İki katılımcı ve iki turla normal akış beş model çağrısı yapar. Moderatör, turlar tamamlandığında bir kez çağrılır. Model hatasında otomatik tekrar ve otomatik yedek model çağrısı kapalıdır.
+| Önayar | Planlayıcı | Mimar | Ürün-UX | Başkan |
+| --- | --- | --- | --- | --- |
+| Ekonomik · Uzman Başkan | `google/gemini-3.1-flash-lite` | `anthropic/claude-haiku-5.5` | `openai/gpt-5.4-mini` | `openai/gpt-6.2-sol` |
+| Dengeli · Teknik Proje | `openai/gpt-6.1-terra` | `anthropic/claude-sonnet-5.5` | `openai/gpt-6.2-sol` | `google/gemini-4-neon` |
+| Tam Uzman | `google/gemini-4-neon` | `anthropic/claude-opus-5.5` | `openai/gpt-6.2-sol` | `anthropic/claude-opus-5.5` |
 
-**Ayarlar → Teknik Proje Kadrosunu Yükle** düğmesi Gemini Flash Lite’ı Planlayıcıya, Sonnet 5.5’i Mimara, GPT‑5.4 mini’yi Ürün‑UX’e ve GPT‑5.6 Terra’yı Başkana atar. İki tur, küçük ekip, dengeli ayrıntı, otomatik yanıt tavanı ve gerekirse kısa kod örneği seçilir. Üç katılımcı ve iki turla, plan dahil normal akış yedi çağrıdır. Kadroyu sonraki açılışlar için saklamak üzere **Ayarları Kaydet**’e basın.
+Önayarlar iki tur ve dengeli plan ayrıntısıyla açılır. Ekonomik önayar bireysel, Dengeli önayar küçük ekip ölçeğini seçer. Tam Uzman seçili proje ölçeğini korur. İstediğiniz önayarı yükledikten sonra **Ayarlar** içindeki kısayol düğmeleriyle yalnızca Başkan modelini tek tıkla **`openai/gpt-6.2-astra`** veya **`anthropic/claude-fable-5.2`** ile değiştirebilirsiniz. Kadroyu sonraki açılışlar için saklamak üzere **Ayarları Kaydet**’e basın. Model Kütüphanesi 12 plan modelini ve güncel katalog fiyatlarını gösterir.
 
-Dengeli ayrıntıda Sonnet 5.5’in otomatik başlangıç tavanı 8.000 tokendir. **Yanıt tavanı** seçeneğiyle başka bir değer belirleyebilirsiniz.
+İki tur ve üç katılımcıyla plan dahil normal akış yedi model çağrısı yapar. Başkan, **Planı Hazırla** seçildiğinde bir kez çağrılır. Ücretli plan kadrosunda otomatik tekrar ve otomatik yedek model çağrısı kapalıdır.
+
+Otomatik tavanda Haiku 5.5 dengeli profilde 8.000, ayrıntılı profilde 12.000 tokenla ve düşük düşünme düzeyiyle başlar. Gemini 4 Neon, Opus 5.5, GPT‑6.2 Sol, GPT‑6.2 Astra ve Fable 5.2 dengeli tartışmada 8.000, ayrıntılı tartışmada ve Başkan çağrısında 16.000 tokenla başlar. Bu modeller Başkan olarak orta düşünme düzeyini kullanır. Tavan, düşünme ve görünür çıktı tokenlarını birlikte kapsar.
 
 **API Kullanımı / Bakiye** sekmesinde erişilebilen kredi bakiyesi ve oturum çağrıları görünür. Hesap sorgusu ile model kataloğu yenileme, model yanıtı üretmez.
 
@@ -109,7 +116,7 @@ Uygulama açılırken yarım kalmış bir oturum bulunursa **Kaldığı Yerden D
 
 | Dosya | İçerik |
 | --- | --- |
-| `transcript.json` | Konuşmalar, tur durumu, görüşler, sorular, itirazlar, model devirleri ve API günlüğü |
+| `transcript.json` | Konuşmalar, tur durumu, görüşler, karar güncellemeleri, sorular, itirazlar, plan kontrol teşhisi, model devirleri ve API günlüğü |
 | `ozet.md` | Tamamlanan oturumun kanıtları, nihai önerisi ve tam konuşma dökümü |
 | `oturum_raporu.md` | Durdurulan veya eksik kalan oturumun mevcut kayıtları |
 
@@ -117,7 +124,7 @@ Uygulama ayrı bir veritabanı dosyası veya kurulu ayar dosyası gerektirmez; i
 
 ## Proje yapısı
 
-Bir oturumun arayüzden model çağrısına ve yerel rapora nasıl ulaştığını [Mimari ve Kod Bağlam Haritası](MIMARI.md), bilinen teknik borçları ve sonraki adımları [Yol Haritası](YOL_HARITASI.md), uygulamanın gerçek bir senaryoda ürettiği uçtan uca çıktıyı ise [Örnek Oturum Raporu](ORNEK_RAPOR.md) gösterir.
+Bir oturumun arayüzden model çağrısına ve yerel rapora nasıl ulaştığını [Mimari ve Kod Bağlam Haritası](MIMARI.md), bilinen teknik borçları ve sonraki adımları [Yol Haritası](YOL_HARITASI.md), uygulamanın aynı senaryoda farklı model kadrolarıyla ürettiği gerçek çıktıları ise [Giriş Kadrosu Raporu](ORNEK_RAPOR_GIRIS.md) ve [Ekonomik · Uzman Başkan Raporu](ORNEK_RAPOR_UZMAN_BASKAN.md) gösterir.
 
 ```text
 ai_boardroom/  Masaüstü arayüzü, müzakere motoru, model yönlendirme ve kayıt

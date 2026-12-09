@@ -4,6 +4,8 @@ from datetime import datetime
 import shutil
 from pathlib import Path
 
+from .plan_options import normalize_plan_options
+
 CONFIG_DIR = Path.home() / ".yz_panel"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 SESSIONS_DIR = CONFIG_DIR / "sessions"
@@ -25,8 +27,6 @@ PAID_PLAN_PARTICIPANTS = (
 PAID_PLAN_MODERATOR = "openai/gpt-5.4-mini"
 PAID_PLAN_SONNET = "anthropic/claude-sonnet-5.5"
 PAID_PLAN_TERRA = "openai/gpt-5.6-terra"
-PAID_PLAN_MODELS = frozenset({PAID_PLAN_MODERATOR, PAID_PLAN_SONNET, PAID_PLAN_TERRA,
-                             *(persona["model"] for persona in PAID_PLAN_PARTICIPANTS)})
 TECHNICAL_PLAN_PARTICIPANTS = (
     {"name": "Planlayıcı", "provider": "openrouter", "model": PAID_PLAN_PARTICIPANTS[0]["model"],
      "role": "Ekip, süre ve çalışma ortamı kısıtlarına uyan en sade teknoloji yığınını, modül yapısını ve teslim sırasını öner."},
@@ -36,6 +36,43 @@ TECHNICAL_PLAN_PARTICIPANTS = (
     {"name": "Ürün-UX", "provider": "openrouter", "model": PAID_PLAN_MODERATOR,
      "role": "Kullanıcı rolleri için akışları, durum geçişlerini, hata tepkilerini ve kritik senaryoların kabul testlerini netleştir."},
 )
+
+PLAN_NEON = "google/gemini-4-neon"
+PLAN_OPUS = "anthropic/claude-opus-5.5"
+PLAN_SOL = "openai/gpt-6.2-sol"
+PLAN_HAIKU = "anthropic/claude-haiku-5.5"
+PLAN_ASTRA = "openai/gpt-6.2-astra"
+PLAN_FABLE = "anthropic/claude-fable-5.2"
+PLAN_CHAIR_SHORTCUTS = (
+    ("GPT‑6.2 Astra", PLAN_ASTRA),
+    ("Claude Fable 5.2", PLAN_FABLE),
+)
+PLAN_TEAM_PRESETS = {
+    "economy": {
+        "label": "Ekonomik · Uzman Başkan",
+        "models": (PAID_PLAN_PARTICIPANTS[0]["model"], PLAN_HAIKU, PAID_PLAN_MODERATOR),
+        "chair": PLAN_SOL,
+        "scale": "individual",
+    },
+    "technical": {
+        "label": "Dengeli · Teknik Proje",
+        "models": ("openai/gpt-6.1-terra", PAID_PLAN_SONNET, PLAN_SOL),
+        "chair": PLAN_NEON,
+        "scale": "small_team",
+    },
+    "expert": {
+        "label": "Tam Uzman",
+        "models": (PLAN_NEON, PLAN_OPUS, PLAN_SOL),
+        "chair": PLAN_OPUS,
+        "scale": None,
+    },
+}
+PAID_PLAN_MODELS = frozenset({
+    PAID_PLAN_MODERATOR, PAID_PLAN_SONNET, PAID_PLAN_TERRA,
+    *(persona["model"] for persona in PAID_PLAN_PARTICIPANTS),
+    *(model for _, model in PLAN_CHAIR_SHORTCUTS),
+    *(model for preset in PLAN_TEAM_PRESETS.values() for model in (*preset["models"], preset["chair"])),
+})
 
 DEFAULT_CONFIG = {
     "api_keys": {
@@ -84,6 +121,15 @@ def apply_technical_plan_preset(cfg):
     cfg.update(rounds=2, summary_provider="openrouter", summary_model=PAID_PLAN_TERRA,
                personas=deepcopy(list(TECHNICAL_PLAN_PARTICIPANTS)),
                discussion_options={"scale": "small_team", "code": "short_example", "detail": "balanced", "output_limit": 0})
+
+
+def apply_plan_team_preset(cfg, key):
+    preset = PLAN_TEAM_PRESETS[key]
+    options = normalize_plan_options(cfg.get("discussion_options"))
+    options.update(scale=preset["scale"] or options["scale"], detail="balanced")
+    cfg.update(rounds=2, summary_provider="openrouter", summary_model=preset["chair"], discussion_options=options,
+               personas=[{**persona, "model": model} for persona, model in
+                         zip(TECHNICAL_PLAN_PARTICIPANTS, preset["models"], strict=True)])
 
 
 def load_config():

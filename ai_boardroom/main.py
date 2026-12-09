@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .config import (load_config, save_config, SESSIONS_DIR, OPENROUTER_MODELS, active_api_keys,
-                     apply_paid_plan_preset, apply_technical_plan_preset,
+                     apply_paid_plan_preset, apply_plan_team_preset, PLAN_CHAIR_SHORTCUTS, PLAN_TEAM_PRESETS,
                      PAID_PLAN_MODELS, PAID_PLAN_MODERATOR, PAID_PLAN_PARTICIPANTS)
 from .plan_options import CODE_POLICIES, OUTPUT_LIMITS, PLAN_DETAILS, PROJECT_SCALES, normalize_plan_options
 from .orchestrator import DiscussionWorker, SummaryWorker
@@ -772,18 +772,23 @@ class MainWindow(QMainWindow):
         self.paid_plan_preset_btn = QPushButton("Ücretli Plan Kadrosunu Kur")
         self.paid_plan_preset_btn.clicked.connect(self.apply_paid_preset)
         mode_form.addRow(self.paid_plan_preset_btn)
-        self.technical_plan_preset_btn = QPushButton("Teknik Proje Kadrosunu Yükle")
-        self.technical_plan_preset_btn.setToolTip(
-            "Planlayıcı için Gemini Flash Lite, Mimar için Sonnet 5.5, Ürün‑UX için GPT‑5.4 mini ve Başkan için GPT‑5.6 Terra seçer. "
-            "İki tur, küçük ekip, dengeli ayrıntı, otomatik yanıt tavanı ve kısa kod örneği ayarını yükler."
-        )
-        self.technical_plan_preset_btn.clicked.connect(self.apply_technical_preset)
-        self.technical_plan_preset_btn.hide()
-        mode_form.addRow(self.technical_plan_preset_btn)
-        self.paid_roster_note = QLabel(
-            "Ağır projelerde Sonnet 5.5’i Mimar, GPT‑5.6 Terra’yı Başkan için seçebilirsiniz. "
-            "Model Kütüphanesi fiyatları gösterir."
-        )
+        self.team_preset_controls = QWidget()
+        team_preset_row = QHBoxLayout(self.team_preset_controls)
+        team_preset_row.setContentsMargins(0, 0, 0, 0)
+        self.team_preset_combo = QComboBox()
+        self.team_preset_combo.setAccessibleName("Hazır Ekip Önayarı")
+        self.team_preset_combo.setToolTip("Sonraki oturumun Planlayıcı, Mimar, Ürün‑UX ve Başkan kadrosunu seçin.")
+        for key, preset in PLAN_TEAM_PRESETS.items():
+            self.team_preset_combo.addItem(preset["label"], key)
+        team_preset_row.addWidget(self.team_preset_combo, 1)
+        self.load_team_preset_btn = QPushButton("Ekibi Yükle")
+        self.load_team_preset_btn.setToolTip("Seçilen ekibi iki tur ve dengeli plan ayrıntısıyla yükler.")
+        self.load_team_preset_btn.clicked.connect(self.load_selected_team_preset)
+        team_preset_row.addWidget(self.load_team_preset_btn)
+        mode_form.addRow("Hazır Ekip Önayarı", self.team_preset_controls)
+        mode_form.setRowVisible(self.team_preset_controls, False)
+        self.api_mode_form = mode_form
+        self.paid_roster_note = QLabel()
         self.paid_roster_note.setWordWrap(True)
         self.paid_roster_note.setObjectName("quiet")
         self.paid_roster_note.hide()
@@ -951,6 +956,17 @@ class MainWindow(QMainWindow):
         self.summary_pick.clicked.connect(self.pick_summary_model)
         summary_model_row.addWidget(self.summary_pick)
         summary_form.addRow("Model:", summary_model_row)
+        self.chair_shortcuts = QWidget()
+        chair_shortcut_row = QHBoxLayout(self.chair_shortcuts)
+        chair_shortcut_row.setContentsMargins(0, 0, 0, 0)
+        for label, model in PLAN_CHAIR_SHORTCUTS:
+            button = QPushButton(label)
+            button.setToolTip(f"Başkan modelini {label} yapar.")
+            button.clicked.connect(lambda _checked=False, model=model: self.select_chair_shortcut(model))
+            chair_shortcut_row.addWidget(button)
+        chair_shortcut_row.addStretch()
+        summary_form.addRow("Hızlı Başkan seçimi", self.chair_shortcuts)
+        summary_form.setRowVisible(self.chair_shortcuts, False)
         self.summary_hint = QLabel("Başkan, Planı Hazırla seçildiğinde nihai görevi yazar ve tartışma turlarına katılmaz.")
         self.summary_hint.setWordWrap(True)
         self.summary_hint.setObjectName("quiet")
@@ -1111,8 +1127,8 @@ class MainWindow(QMainWindow):
         self.usage_mode_combo.setItemText(self.usage_mode_combo.findData("paid"), "Ücretli OpenRouter · plan kadrosu")
         self.usage_mode_combo.setEnabled(False)
         self.paid_plan_preset_btn.hide()
-        self.technical_plan_preset_btn.show()
-        self.paid_roster_note.show()
+        self.api_mode_form.setRowVisible(self.team_preset_controls, True)
+        self.summary_group.layout().setRowVisible(self.chair_shortcuts, True)
         self.model_library.note.setText("Bu modeller hem katılımcı hem başkan olarak seçilebilir.")
         for provider, field in self.paid_key_inputs.items():
             self.paid_keys_form.setRowVisible(field, provider == "openrouter")
@@ -1148,14 +1164,19 @@ class MainWindow(QMainWindow):
         self.on_usage_mode_changed()
         self.update_classroom_controls()
 
-    def apply_technical_preset(self):
+    def load_selected_team_preset(self):
         if self._busy() or not self.paid_plan_only:
             return
         self.collect_settings()
-        apply_technical_plan_preset(self.cfg)
+        apply_plan_team_preset(self.cfg, self.team_preset_combo.currentData())
         self.load_plan_roster()
         self.show_discussion_options(self.cfg["discussion_options"])
-        self.status_label.setText("Teknik proje kadrosu yüklendi. Sonraki oturumlarda kullanmak için ayarları kaydedin.")
+        self.paid_roster_note.setText(f"{self.team_preset_combo.currentText()} ekibi yüklendi. Kalıcı yapmak için ayarları kaydedin.")
+        self.paid_roster_note.show()
+
+    def select_chair_shortcut(self, model):
+        if self.paid_plan_only and not self._busy():
+            self.summary_model_input.setText(model)
 
     def load_plan_roster(self):
         self.rounds_spin.setValue(self.cfg["rounds"])
