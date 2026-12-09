@@ -33,6 +33,7 @@ py -3.12 -m venv .venv
 | Başlatıcı | Kullanım |
 | --- | --- |
 | `Baslat.bat` | Uygulamayı açar. Gerçek kullanımda sağlayıcı anahtarınızı **Ayarlar** bölümüne girin. |
+| `.\Baslat.bat --kisayol` | PowerShell’den simgeli **AI-Boardroom** masaüstü kısayolunu oluşturur veya günceller. Kısayol uygulamayı konsol penceresi açmadan başlatır. |
 | `Test.bat` | Çevrimdışı otomatik testleri çalıştırır. |
 
 Komut satırından çalıştırmak için `.\.venv\Scripts\python.exe -m ai_boardroom` kullanabilirsiniz.
@@ -103,7 +104,7 @@ Uygulama ayrı bir veritabanı dosyası veya kurulu ayar dosyası gerektirmez; i
 ```text
 ai_boardroom/  Masaüstü arayüzü, müzakere motoru, model yönlendirme ve kayıt
 tests/         Otomatik testler ve çevrimdışı Qt denemesi
-tools/         Açıkça başlatılan gerçek API kontrol araçları
+tools/         Windows kısayolu ve gerçek API kontrol araçları
 ```
 
 Geliştirme sırasında Qt arayüz testi için:
