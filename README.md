@@ -101,6 +101,8 @@ Uygulama ayrı bir veritabanı dosyası veya kurulu ayar dosyası gerektirmez; i
 
 ## Proje yapısı
 
+Bir oturumun arayüzden model çağrısına ve yerel rapora nasıl ulaştığını [Mimari ve Kod Bağlam Haritası](MIMARI.md) gösterir.
+
 ```text
 ai_boardroom/  Masaüstü arayüzü, müzakere motoru, model yönlendirme ve kayıt
 tests/         Otomatik testler ve çevrimdışı Qt denemesi
