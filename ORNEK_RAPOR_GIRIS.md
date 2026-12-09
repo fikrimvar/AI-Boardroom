@@ -23,6 +23,73 @@ Kuruldan Beklenen Kararlar:
 
 ---
 
+## Nihai öneri ve uygulanabilir sonraki adımlar
+
+> **Sistem doğrulaması:** Kayıtlardan doğrulanmış uzlaşı YOK. Aşağıdaki bölüm model önerisidir; doğrulanmış karar değildir. Çelişki halinde müzakere kayıtları esas alınmalıdır.
+
+### Modelin önerisi — insan incelemesi gerekli
+
+## Kullan
+Tek kişilik, düşük maliyetli ve hızlı çalışan bir yemek öneri MVP’si kurun; Python + FastAPI backend, HTML + Vanilla JS frontend, `difflib` tabanlı yazım düzeltme, `wa.me/?text=` ile WhatsApp paylaşımı ve yerel JSON log kullanın.
+
+## Yap
+1. Kullanıcıdan zorunlu olarak `malzeme listesi` ve `yemek modu` (kahvaltı/akşam/misafir gibi) alın; frontend’de tek form, mod seçimi dropdown’u ve “Tarif Oluştur” butonu gösterin.
+   - Girdi: Serbest metin malzeme alanı, mod seçimi, örnek placeholder’lar.
+   - Çıktı: Backend’e gönderilmeye hazır temizlenmiş istek nesnesi.
+
+2. Malzeme girişini backend’e ulaştıktan sonra `difflib` ile normalize edin; yazım hatalarını eşleştirin, eşleşmeyenleri ayrı işaretleyin ve temel malzemeler listesini ayrıca kontrol edin.
+   - Girdi: Kullanıcının yazdığı ham malzeme metni, sabit temel malzeme listesi.
+   - Çıktı: Normalize edilmiş malzeme kümesi, şüpheli/uygunsuz girdiler için uyarı bayrakları.
+
+3. LLM çağrısından önce deterministik bir pre-check çalıştırın; gıda dışı/çok belirsiz/2’den az anlamlı malzeme varsa kısa uyarı verin ve kullanıcıdan düzeltme isteyin, aksi halde üretime devam edin.
+   - Girdi: Normalize edilmiş malzeme kümesi ve mod.
+   - Çıktı: Devam kararı veya kullanıcıya dönen düzeltme uyarısı.
+
+4. Sistem promptunu, sadece verilen malzemelerle tarif üretmeye zorlayacak şekilde kurun; çıktı şemasında malzemeler, adımlar, süre, zorluk ve uyarı alanlarını zorunlu tutun.
+   - Girdi: Onaylı malzemeler, seçili yemek modu, kısa few-shot örnekler.
+   - Çıktı: Sıkı biçimlendirilmiş LLM cevabı, dış malzeme eklemeyi kısıtlayan yapı.
+
+5. LLM çıktısını doğrulayıcıdan geçirin; tarifte kullanıcıda olmayan malzeme varsa bunu çıkarın veya güvenli biçimde uyarlayın ve kullanıcıya kısa uyarı gösterin, yeniden üretim yapmayın.
+   - Girdi: LLM cevabı, onaylı malzeme kümesi.
+   - Çıktı: Doğrulanmış veya uyarlanmış tarif kartı, eksik/uygunsuz öğe uyarısı.
+
+6. Sonuç ekranında sade tarif kartı gösterin; emoji destekli başlık, malzeme listesi, kısa adımlar, süre bilgisi, “Kopyala” butonu ve WhatsApp paylaşım butonu ekleyin.
+   - Girdi: Doğrulanmış tarif verisi.
+   - Çıktı: Kullanıcının okuyup kopyalayabileceği, paylaşabileceği tek ekran sonucu.
+
+7. Paylaşımda kalıcı bağlantı üretmeyin; metni panoya kopyalayın ve WhatsApp için `wa.me/?text=` formatında geçici metin paylaşımı sunun.
+   - Girdi: Son tarif metni.
+   - Çıktı: Kopyalanabilir metin ve WhatsApp açma bağlantısı.
+
+8. Başarılı ve başarısız akışları JSON log’a yazın; yanlış yazılan malzeme, reddedilen öneri ve kullanıcı düzeltmesi gibi kayıtları daha sonra incelemek için saklayın.
+   - Girdi: Her istek sonrası oluşan işlem sonucu.
+   - Çıktı: Yerel JSON log kayıtları.
+
+9. MVP sürümünde kapsam dışı kalan özellikleri uygulamayın; tarif havuzu, veritabanı, fotoğraf, kişiselleştirilmiş profil, otomatik scraping, fine-tuning ve çok adımlı öğrenen öneri sistemi eklemeyin.
+   - Girdi: MVP kapsam kararı.
+   - Çıktı: Sade, bakım yükü düşük bir ilk sürüm.
+
+## Yapma
+- Kullanıcıda olmayan malzemeyi tarifte varmış gibi eklemeyin.
+- Anlık internetten tarif çekmeyin.
+- Kalıcı link/DB bağımlılığı kurmayın.
+- Fine-tuning’i MVP’ye dahil etmeyin.
+- Fotoğraf galerisi, gelişmiş öneri motoru ve tarif havuzu seeding mekanizmasını ilk sürüme koymayın.
+
+## Doğrula
+- Kullanıcı `domat, peynr` gibi yazdığında `difflib` düzeltmesi çalışıyor ve doğru malzemeye eşleniyor mu, kontrol edin.
+- Kullanıcı yalnızca 2 malzeme girerse sistemin “en basit, sınırlı tarif” üretip uyarı verdiğini test edin.
+- Temel malzemelerden biri eksikse sistemin devam etmek yerine uyarı gösterdiğini test edin.
+- LLM çıktısında listede olmayan malzeme görünüyorsa doğrulayıcının bunu işaretleyip uyarladığını doğrulayın.
+- WhatsApp paylaşımının kalıcı link yerine `wa.me/?text=` ve kopyala akışıyla çalıştığını doğrulayın.
+- Negatif senaryo olarak, gıda dışı veya aşırı belirsiz bir girdi verildiğinde sistemin tarif üretmek yerine düzeltme veya reddetme davranışı verdiğini kontrol edin.
+
+## Plan kontrol notları
+
+- Plan bölümü, adımı veya alıntısı eşleşmedi: K1, K4, K7, Q6, E5
+
+---
+
 ## Üzerinde uzlaşılan konular
 
 Açık destek kayıtlarıyla doğrulanmış ortak karar yok.
@@ -151,73 +218,7 @@ Uzlaşı için esas alınan son tam kurul turu: 5.
 - Tur 4 · Tam kurul ek turu · Planlayıcı, Mimar, Ürün-UX — Eksik kalan gerçek kullanım sorularını ve açık kurul sorularını tek bir net yaklaşımda birleştirin.
 - Tur 5 · Tam kurul ek turu · Planlayıcı, Mimar, Ürün-UX — Tek bir teknoloji seçimi, veritabanısız paylaşım akışı ve çelişkisiz son ortak plan üzerinde netleşin.
 
-## Plan kontrol notları
-
-- Plan bölümü, adımı veya alıntısı eşleşmedi: K1, K4, K7, Q6, E5
-
-## Nihai öneri ve uygulanabilir sonraki adımlar
-
-> **Sistem doğrulaması:** Kayıtlardan doğrulanmış uzlaşı YOK. Aşağıdaki bölüm model önerisidir; doğrulanmış karar değildir. Çelişki halinde müzakere kayıtları esas alınmalıdır.
-
-### Modelin önerisi — insan incelemesi gerekli
-
-## Kullan
-Tek kişilik, düşük maliyetli ve hızlı çalışan bir yemek öneri MVP’si kurun; Python + FastAPI backend, HTML + Vanilla JS frontend, `difflib` tabanlı yazım düzeltme, `wa.me/?text=` ile WhatsApp paylaşımı ve yerel JSON log kullanın.
-
-## Yap
-1. Kullanıcıdan zorunlu olarak `malzeme listesi` ve `yemek modu` (kahvaltı/akşam/misafir gibi) alın; frontend’de tek form, mod seçimi dropdown’u ve “Tarif Oluştur” butonu gösterin.
-   - Girdi: Serbest metin malzeme alanı, mod seçimi, örnek placeholder’lar.
-   - Çıktı: Backend’e gönderilmeye hazır temizlenmiş istek nesnesi.
-
-2. Malzeme girişini backend’e ulaştıktan sonra `difflib` ile normalize edin; yazım hatalarını eşleştirin, eşleşmeyenleri ayrı işaretleyin ve temel malzemeler listesini ayrıca kontrol edin.
-   - Girdi: Kullanıcının yazdığı ham malzeme metni, sabit temel malzeme listesi.
-   - Çıktı: Normalize edilmiş malzeme kümesi, şüpheli/uygunsuz girdiler için uyarı bayrakları.
-
-3. LLM çağrısından önce deterministik bir pre-check çalıştırın; gıda dışı/çok belirsiz/2’den az anlamlı malzeme varsa kısa uyarı verin ve kullanıcıdan düzeltme isteyin, aksi halde üretime devam edin.
-   - Girdi: Normalize edilmiş malzeme kümesi ve mod.
-   - Çıktı: Devam kararı veya kullanıcıya dönen düzeltme uyarısı.
-
-4. Sistem promptunu, sadece verilen malzemelerle tarif üretmeye zorlayacak şekilde kurun; çıktı şemasında malzemeler, adımlar, süre, zorluk ve uyarı alanlarını zorunlu tutun.
-   - Girdi: Onaylı malzemeler, seçili yemek modu, kısa few-shot örnekler.
-   - Çıktı: Sıkı biçimlendirilmiş LLM cevabı, dış malzeme eklemeyi kısıtlayan yapı.
-
-5. LLM çıktısını doğrulayıcıdan geçirin; tarifte kullanıcıda olmayan malzeme varsa bunu çıkarın veya güvenli biçimde uyarlayın ve kullanıcıya kısa uyarı gösterin, yeniden üretim yapmayın.
-   - Girdi: LLM cevabı, onaylı malzeme kümesi.
-   - Çıktı: Doğrulanmış veya uyarlanmış tarif kartı, eksik/uygunsuz öğe uyarısı.
-
-6. Sonuç ekranında sade tarif kartı gösterin; emoji destekli başlık, malzeme listesi, kısa adımlar, süre bilgisi, “Kopyala” butonu ve WhatsApp paylaşım butonu ekleyin.
-   - Girdi: Doğrulanmış tarif verisi.
-   - Çıktı: Kullanıcının okuyup kopyalayabileceği, paylaşabileceği tek ekran sonucu.
-
-7. Paylaşımda kalıcı bağlantı üretmeyin; metni panoya kopyalayın ve WhatsApp için `wa.me/?text=` formatında geçici metin paylaşımı sunun.
-   - Girdi: Son tarif metni.
-   - Çıktı: Kopyalanabilir metin ve WhatsApp açma bağlantısı.
-
-8. Başarılı ve başarısız akışları JSON log’a yazın; yanlış yazılan malzeme, reddedilen öneri ve kullanıcı düzeltmesi gibi kayıtları daha sonra incelemek için saklayın.
-   - Girdi: Her istek sonrası oluşan işlem sonucu.
-   - Çıktı: Yerel JSON log kayıtları.
-
-9. MVP sürümünde kapsam dışı kalan özellikleri uygulamayın; tarif havuzu, veritabanı, fotoğraf, kişiselleştirilmiş profil, otomatik scraping, fine-tuning ve çok adımlı öğrenen öneri sistemi eklemeyin.
-   - Girdi: MVP kapsam kararı.
-   - Çıktı: Sade, bakım yükü düşük bir ilk sürüm.
-
-## Yapma
-- Kullanıcıda olmayan malzemeyi tarifte varmış gibi eklemeyin.
-- Anlık internetten tarif çekmeyin.
-- Kalıcı link/DB bağımlılığı kurmayın.
-- Fine-tuning’i MVP’ye dahil etmeyin.
-- Fotoğraf galerisi, gelişmiş öneri motoru ve tarif havuzu seeding mekanizmasını ilk sürüme koymayın.
-
-## Doğrula
-- Kullanıcı `domat, peynr` gibi yazdığında `difflib` düzeltmesi çalışıyor ve doğru malzemeye eşleniyor mu, kontrol edin.
-- Kullanıcı yalnızca 2 malzeme girerse sistemin “en basit, sınırlı tarif” üretip uyarı verdiğini test edin.
-- Temel malzemelerden biri eksikse sistemin devam etmek yerine uyarı gösterdiğini test edin.
-- LLM çıktısında listede olmayan malzeme görünüyorsa doğrulayıcının bunu işaretleyip uyarladığını doğrulayın.
-- WhatsApp paylaşımının kalıcı link yerine `wa.me/?text=` ve kopyala akışıyla çalıştığını doğrulayın.
-- Negatif senaryo olarak, gıda dışı veya aşırı belirsiz bir girdi verildiğinde sistemin tarif üretmek yerine düzeltme veya reddetme davranışı verdiğini kontrol edin.
-
 ---
-
 
 ## API kullanımı ve model değişimleri
 
@@ -1158,3 +1159,4 @@ Ek olarak, havuz stratejisinde MVP’de 0 tarifle başlamak ve sadece log tutmak
 
 Teknik akışın son hali şu olmalı: kullanıcı malzemeyi girer → `difflib` ile yazım düzeltme çalışır → temel malzeme kontrolü yapılır → LLM tarif üretir → çıktı doğrulayıcı malzeme/adım uygunluğunu kontrol eder → sorun varsa tarif uyarlanır ve uyarı gösterilir → başarılıysa kart ve paylaşım butonları çıkar. Link paylaşımında kalıcı URL üretmeye çalışmak yerine, ya metin kopyalanır ya da `wa.me/?text=` ile WhatsApp açılır; veritabanı bu akışta gerekli değil.  
 Açık boşluk olarak gördüğüm tek şey: “uyarlama + uyarı” ile “reddetme” sınırı. Bunu da kabul kuralıyla netleştirmek gerekiyor; örneğin gıda dışı malzeme, eksik temel malzeme veya 2’den az anlamlı malzeme varsa reddet; geri kalan durumda uyarlayıp uyar.
+

@@ -192,6 +192,13 @@ class BoardroomTests(unittest.TestCase):
         views, _ = load_history_views(self.path)
         self.assertEqual(views.task, clean)
         self.assertIn("Kullanıcı kararı bekliyor (K2)", views.overview)
+        saved_md = (self.path / "ozet.md").read_text(encoding="utf-8")
+        self.assertLess(saved_md.index("## Nihai öneri ve uygulanabilir sonraki adımlar"),
+                        saved_md.index("## Plan kontrol notları"))
+        self.assertLess(saved_md.index("## Plan kontrol notları"),
+                        saved_md.index("## Üzerinde uzlaşılan konular"))
+        self.assertLess(saved_md.index("## Nihai öneri ve uygulanabilir sonraki adımlar"),
+                        saved_md.index("HAM TEKNİK UYARI"))
 
     def test_proposer_and_user_cancellation_reasons_reach_report_and_moderator(self):
         worker = self.worker

@@ -106,6 +106,20 @@ def question_answers(question):
     return []
 
 
+def _order_summary_for_report(summary_text):
+    """Put the actionable plan before negotiation evidence in exported Markdown."""
+    evidence_part, marker, plan_part = summary_text.partition(f"\n## {PLAN_SECTION_TITLE}\n")
+    if not marker:
+        return summary_text
+    evidence_body, review_marker, review_body = evidence_part.partition(f"\n{PLAN_REVIEW_HEADING}\n")
+    sections = [f"## {PLAN_SECTION_TITLE}\n\n{plan_part.strip()}"]
+    if review_marker and review_body.strip():
+        sections.append(f"{PLAN_REVIEW_HEADING}\n\n{review_body.strip()}")
+    if evidence_body.strip():
+        sections.extend(["---", evidence_body.strip()])
+    return "\n\n".join(sections)
+
+
 def build_summary_report(project, transcript, summary_text, summary_source_label="Bilinmiyor", session_status="completed", state=None):
     """Ozet (kim cikardi) + tur tur tartisma dokumu tek bir Markdown metninde."""
     date = (state or {}).get("timestamp") or datetime.now().isoformat()
@@ -137,7 +151,7 @@ def build_summary_report(project, transcript, summary_text, summary_source_label
         "",
         "---",
         "",
-        summary_text,
+        _order_summary_for_report(summary_text),
         "",
         "---",
         "",
