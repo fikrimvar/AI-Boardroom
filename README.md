@@ -101,7 +101,7 @@ Uygulama ayrı bir veritabanı dosyası veya kurulu ayar dosyası gerektirmez; i
 
 ## Proje yapısı
 
-Bir oturumun arayüzden model çağrısına ve yerel rapora nasıl ulaştığını [Mimari ve Kod Bağlam Haritası](MIMARI.md) gösterir.
+Bir oturumun arayüzden model çağrısına ve yerel rapora nasıl ulaştığını [Mimari ve Kod Bağlam Haritası](MIMARI.md), bilinen teknik borçları ve sonraki adımları ise [Yol Haritası](YOL_HARITASI.md) gösterir.
 
 ```text
 ai_boardroom/  Masaüstü arayüzü, müzakere motoru, model yönlendirme ve kayıt
