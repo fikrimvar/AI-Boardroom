@@ -8,6 +8,20 @@ AI-Boardroom, farklı yapay zekâ modellerini aynı tartışma panelinde bir ara
 
 **API Ayarları** bölümünden kullanım katmanını ve anahtarları düzenleyebilirsiniz. Bekleme ve yedek model seçenekleri **Gelişmiş Yönlendirme Ayarları** altında bulunur. Bir oturum yarıda kalırsa **Uygulama Planı** sekmesinde mevcut kayıt, **Geçmiş Kayıtlar** bölümünde de oturumun durumu ve varsa son hata görünür.
 
+## Ekran görüntüleri
+
+### Tartışma ekranı
+![Tartışma başlangıç ekranı](tools/docs/giris.png)
+
+### Geçmiş kayıtlar · Özet ve uygulama planı
+![Geçmiş kayıtlar, özet ve uygulama planı görünümü](tools/docs/gecmis.png)
+
+### Kurul ve rol ayarları
+![Başkan ve katılımcı rol ayarları](tools/docs/ayarlar_2.png)
+
+### Model kütüphanesi
+![Model kütüphanesi ve fiyat tablosu](tools/docs/ayarlar_1.png)
+
 ## Tartışma nasıl ilerler?
 
 1. **Kurulu oluşturun.** Mimar, Eleştirmen veya Ürün Tasarımcısı gibi roller seçin. Her role bir model ve görev verin.
