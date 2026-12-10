@@ -7,8 +7,8 @@ Bu belge, çalışan `2.0` sürümünden sonraki öncelikli hedefleri, bilinen t
 ## Kısa vade (`v2.1` — Öncelikli Ürün ve Güvenlik Hedefleri)
 
 1. **Resmî abonelik tabanlı sağlayıcı girişi (`Sign in with ChatGPT` / OAuth PKCE) ve işletim sistemi anahtar kasası** ([`config.py`](ai_boardroom/config.py#L172), [`api_transport.py`](ai_boardroom/api_transport.py#L124))
-   - **Neden 1. öncelik?** Projeye başlarken tüketici aboneliklerini yerel uygulamalara resmî olarak bağlamak mümkün değildi; ayrı API anahtarı oluşturup bakiye yüklemek yeni kullanıcılar ve değerlendiriciler için en büyük başlangıç engeliydi. OpenAI’ın yerel ve açık kaynak uygulamalar için açtığı *Sign in with ChatGPT* (`OAuth/PKCE`) altyapısıyla bu engel artık resmî yoldan aşılabiliyor.
-   - **Plan:** İlk adım olarak API anahtarlarını ve OAuth yenileme tokenlarını düz metin `config.json` / `backups/` yerine işletim sistemi anahtar kasasına (`keyring` / Windows Credential Manager / macOS Keychain) taşımak ve mevcut düz metin yedekleri için tek seferlik temizlik/geçiş adımı eklemek. Ardından destekleyen sağlayıcılarda abonelik kullanım hakkını (sohbet geçmişini ve hafızayı çekmeden) yerel AI-Boardroom’a bağlayıp diğer sağlayıcılarda mevcut OpenRouter / API hattıyla hibrit çalışmak.
+   - Ayrı API anahtarı ve bakiye kurulumu, yeni kullanıcıların ilk denemesini zorlaştırıyor. *Sign in with ChatGPT* ile uygun hesaplar, kullanıcı izin verdiğinde desteklenen OpenAI Responses API isteklerini ChatGPT planından karşılayabiliyor. [OpenAI entegrasyon belgesi](https://developers.openai.com/siwc/token-sharing-open-source)
+   - Önce yerel API anahtarlarını işletim sistemi anahtar kasasına taşıyıp mevcut düz metin yedekleri için geçiş adımı eklemek. Ardından OpenAI akışını OAuth/PKCE ile bağlayıp yenileme tokenlarını kasada saklamak. Diğer sağlayıcıları kendi API bağlantıları üzerinden çalıştırmak.
 
 2. **MCP ve kodlama ajanı entegrasyonu (Claude Code, Codex, OpenCode vb.)** ([`orchestrator.py`](ai_boardroom/orchestrator.py#L112))
    - **Hedef:** AI-Boardroom’u yalnızca tek başına kullanılan bir masaüstü uygulaması olarak değil, geliştiricilerin mevcut kodlama ajanlarından doğrudan çağırabildiği bir çoklu-model planlama ve karar katmanı olarak konumlandırmak.
@@ -19,7 +19,8 @@ Bu belge, çalışan `2.0` sürümünden sonraki öncelikli hedefleri, bilinen t
    - **Plan:** Önce **Geçmiş Kayıtlar** görünümünü (`history_ui.py`), ardından **Ayarlar** sekmesini (`settings_ui.py`) ayrı panellere ayırmak; arayüz görünürlüğünü düğme durumlarından okumak yerine doğrudan oturum durumundan yönetmek.
 
 4. **Yeni nesil ultra-ekonomik modeller ve gerçek oturum takip sınamaları** ([`config.py`](ai_boardroom/config.py#L48), [`orchestrator.py`](ai_boardroom/orchestrator.py#L637))
-   - OpenRouter’da `meta/muse-ember` (`$0,10/$0,50`) ücretli kütüphaneye, `meta/muse-ember-1.1:free` ücretsiz katmana eklendi ve sıfır `META` uyarısıyla doğrulandı. Promosyon sonrası ücretli `meta/muse-ember-1.1` (`$0,07/$0,35`) ve `openai/gpt-6-luna` gibi yeni küçük modelleri sınayıp uygunsa ekonomik kadroya eklemek.
+   - Ücretli `meta/muse-ember` ekonomik kadroda isteğe bağlı Planlayıcı adayı. Ücretsiz `meta/muse-ember-1.1:free` kampanya süresince ayrı bir deneme seçeneği. Her iki kimlik için yapılan kısa Türkçe ve `META` denemesi birer Planlayıcı çağrısıydı. Rolün turlar boyunca önceki itirazlara nasıl karşılık verdiğini aynı konu ve Başkanla, yalnızca Planlayıcıyı değiştirerek sınamak.
+   - Kampanya sonrasında ücretli Muse Ember 1.1 kimliğini ve fiyatını OpenRouter kataloğunda doğrulamak. Modeli ve `openai/gpt-6-luna` gibi adayları sonuçlara göre ekonomik kadroda değerlendirmek. [Meta duyurusu](https://dev.meta.ai/resources/blog/build-with-muse-ember-1-1)
    - Gerçek oturum kayıtlarını çevrimdışı test örneklerine dönüştürerek nadir kimlik referansı uyuşmazlıklarını ve ortak destek doğruluğunu düzenli sınamak.
 
 5. **Küçük dayanıklılık ve arayüz cilaları**

@@ -8,7 +8,7 @@ AI-Boardroom, farklı yapay zekâ modellerini aynı tartışma panelinde bir ara
 
 **API Ayarları** bölümünden kullanım katmanını ve anahtarları düzenleyebilirsiniz. Bekleme ve yedek model seçenekleri **Gelişmiş Yönlendirme Ayarları** altında bulunur. Bir oturum yarıda kalırsa **Uygulama Planı** sekmesinde mevcut kayıt, **Geçmiş Kayıtlar** bölümünde de oturumun durumu ve varsa son hata görünür.
 
-> **Sıradaki en yakın hedef (`v2.1`):** Bu projeye başlarken tüketici sohbet aboneliklerini yerel masaüstü uygulamalarına resmî olarak bağlamak mümkün değildi. OpenAI’ın yerel ve açık kaynak uygulamalar için açtığı **Sign in with ChatGPT (OAuth/PKCE)** desteğini inceleyerek kullanıcıların ayrı API anahtarı ve bakiye kurulumu olmadan kendi abonelik haklarını hibrit yapıda kullanabilmesi — ardından müzakere motorunun **MCP** ile kodlama ajanlarına bağlanması — [Yol Haritası](YOL_HARITASI.md)’ndaki birinci önceliğimiz hâline geldi.
+> **`v2.1` hedefleri** arasında, uygun kullanıcıların izniyle ChatGPT planından karşılanabilen OpenAI Responses API çağrıları için **Sign in with ChatGPT (OAuth/PKCE)** desteğini incelemek ve müzakere motorunu **MCP** ile kodlama ajanlarına bağlamak var. Diğer sağlayıcılar kendi API bağlantılarıyla çalışır. [Yol Haritası](YOL_HARITASI.md) · [OpenAI entegrasyon belgesi](https://developers.openai.com/siwc/token-sharing-open-source)
 
 ## Ekran görüntüleri
 
@@ -102,7 +102,10 @@ Aynı konu, aynı 5 tur ve aynı 4 insan müdahalesiyle çalıştırılmış iki
 | Dengeli · Teknik Proje | `openai/gpt-6.1-terra` | `anthropic/claude-sonnet-5.5` | `openai/gpt-6.2-sol` | `google/gemini-4-neon` |
 | Tam Uzman | `google/gemini-4-neon` | `anthropic/claude-opus-5.5` | `openai/gpt-6.2-sol` | `anthropic/claude-opus-5.5` |
 
-Önayarlar iki tur ve dengeli plan ayrıntısıyla açılır. Ekonomik önayar bireysel, Dengeli önayar küçük ekip ölçeğini seçer. Tam Uzman seçili proje ölçeğini korur. İstediğiniz önayarı yükledikten sonra **Ayarlar** içindeki kısayol düğmeleriyle yalnızca Başkan modelini tek tıkla **`openai/gpt-6.2-astra`** veya **`anthropic/claude-fable-5.2`** ile değiştirebilirsiniz. Kadroyu sonraki açılışlar için saklamak üzere **Ayarları Kaydet**’e basın. Model Kütüphanesi 13 plan modelini (Google, Anthropic, OpenAI ve Meta) ve güncel katalog fiyatlarını gösterir; ücretsiz katmanda `meta/muse-ember-1.1:free` de önerilen modeller arasındadır.
+Önayarlar iki tur ve dengeli plan ayrıntısıyla açılır. Ekonomik önayar bireysel, Dengeli önayar küçük ekip ölçeğini seçer. Tam Uzman seçili proje ölçeğini korur. **Ayarlar** içindeki kısayollardan Başkan modelini **`openai/gpt-6.2-astra`** veya **`anthropic/claude-fable-5.2`** olarak seçebilirsiniz. Kadroyu sonraki açılışlar için saklamak üzere **Ayarları Kaydet**’e basın. Model Kütüphanesi Google, Anthropic, OpenAI ve Meta’dan 13 plan modelini ve kayıtlı katalog fiyatlarını gösterir.
+
+- **Ekonomik Planlayıcı alternatifi.** Ekonomik · Uzman Başkan önayarını yükleyin. Planlayıcının **Model Seç** düğmesinden ücretli `meta/muse-ember` modelini seçin. Bu sürümün OpenRouter liste fiyatı 1 milyon token başına $0,10 giriş ve $0,50 çıkıştır. [OpenRouter · Muse Ember](https://openrouter.ai/meta/muse-ember)
+- **Ücretsiz 1.1 denemesi.** Ücretsiz katmanda **Model Kütüphanesi → Kataloğu Yenile** ile `meta/muse-ember-1.1:free` kaydını yerel kataloğa alın. Model, OpenRouter kataloğunda sıfır fiyatla doğrulandığı sürece kullanılabilir. Meta bu kampanyanın bitişini Türkiye saatiyle **16 Aralık 2026, 10.59** olarak duyurdu. Kampanya sonrası OpenRouter kimliğini ve fiyatını kendi kataloğundan kontrol edin. [OpenRouter · Ücretsiz 1.1](https://openrouter.ai/meta/muse-ember-1.1:free) · [Meta duyurusu](https://dev.meta.ai/resources/blog/build-with-muse-ember-1-1)
 
 İki tur ve üç katılımcıyla plan dahil normal akış yedi model çağrısı yapar. Başkan, **Planı Hazırla** seçildiğinde bir kez çağrılır. Ücretli plan kadrosunda otomatik tekrar ve otomatik yedek model çağrısı kapalıdır.
 
