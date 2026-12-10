@@ -36,11 +36,19 @@ Bu belge, mevcut çalışan sürümde (`2.0`) **bilinçli olarak sonraya bırak�
    - **Hedef:** AI-Boardroom’u yalnızca tek başına kullanılan bir masaüstü uygulaması olarak değil, mevcut kodlama ajanlarından doğrudan çağrılabilen bir çoklu-model planlama ve karar katmanı olarak konumlandırmak.
    - **Plan:** `DiscussionWorker` içindeki Qt (`QThread` / `pyqtSignal`) bağımlılığını olay geri çağırımlarına (callback) ayırıp aynı müzakere motorunu **MCP (Model Context Protocol)** sunucusu olarak dışarı açmak; böylece kodlama ajanları doğrudan kurul tartışmasını tetikleyip doğrulanmış uygulama görevini kendi akışlarına çekebilecek.
 
-8. **Yerel oturum arşivinde tam metin araması (`SQLite FTS5`)**
-   - Oturum sayısı büyüdüğünde `Geçmiş Kayıtlar` ekranında konu, karar ve soru bazlı hızlı arama eklemek. *(Aktif oturum belleği kesin kimliklerle taşınmaya devam edecektir.)*
+8. **Resmî abonelik tabanlı sağlayıcı girişi (`Sign in with ChatGPT` / OAuth PKCE)** ([`config.py`](ai_boardroom/config.py#L172), [`api_transport.py`](ai_boardroom/api_transport.py#L124))
+   - **Hedef:** Aylık abonelik ödeyen kullanıcıların, resmî olarak izin veren sağlayıcılarda ayrı API anahtarı almadan kendi abonelik kullanım hakkını yerel AI-Boardroom’a bağlayabilmesi (desteklemeyen sağlayıcılarda mevcut API / OpenRouter hattıyla hibrit çalışma).
+   - **Plan:** OpenAI’ın yerel ve açık kaynak uygulamalar için sunduğu *Sign in with ChatGPT* (`OAuth/PKCE`) akışını işletim sistemi anahtar kasası (`v2.1` Madde 1) üzerine kurmak. Bu akış özel sohbet geçmişini veya hafızayı çekmez; yalnızca kullanıcının belirlediği sınırlar içinde abonelik kullanım hakkını güvenli biçimde aktarır.
 
-9. **macOS ve Linux canlı doğrulaması**
-   - Kod yolları (`~/.yz_panel`) ve `spawn` süreç yapısı çoklu platformla uyumludur; macOS (Apple Silicon / Intel) ve Linux üzerinde canlı arayüz, ölçekleme ve PDF yazdırma doğrulaması yapılacaktır.
+9. **Büyük kaynaklar için katmanlı bağlam yönetimi (Ar-Ge · A/B/C karşılaştırması)** ([`orchestrator.py`](ai_boardroom/orchestrator.py#L1043))
+   - **Hedef:** Uzun metinler (kitap/senaryo, çoklu doküman veya büyük kod depoları) tartışılırken hem maliyeti hem de modellerin odak kaybını (*lost in the middle*) kontrollü yönetmek.
+   - **Plan:** Küçük/orta projelerde mevcut sade yapıyı koruyup büyük kaynaklarda üç yaklaşımı aynı ölçütlerle (token, maliyet, önbellek/cache etkisi, bağlam kaybı, plan kalitesi) kıyaslamak: **(A)** tam bağlam, **(B)** sabit kurallar + aktif bölümle algoritmik seçim, **(C)** metni yeniden özetlemeden yalnızca kaynak/mesaj kimliklerini seçen hafif yönlendirici.
 
-10. **İsteğe bağlı web / çoklu kullanıcı sürümü** ([`orchestrator.py`](ai_boardroom/orchestrator.py#L112))
+10. **Yerel oturum arşivinde tam metin araması (`SQLite FTS5`)**
+    - Oturum sayısı büyüdüğünde `Geçmiş Kayıtlar` ekranında konu, karar ve soru bazlı hızlı arama eklemek. *(Aktif oturum belleği kesin kimliklerle taşınmaya devam edecektir.)*
+
+11. **macOS ve Linux canlı doğrulaması**
+    - Kod yolları (`~/.yz_panel`) ve `spawn` süreç yapısı çoklu platformla uyumludur; macOS (Apple Silicon / Intel) ve Linux üzerinde canlı arayüz, ölçekleme ve PDF yazdırma doğrulaması yapılacaktır.
+
+12. **İsteğe bağlı web / çoklu kullanıcı sürümü** ([`orchestrator.py`](ai_boardroom/orchestrator.py#L112))
     - MCP entegrasyonu için Qt’den ayrılmış olan aynı müzakere motorunu, ekiplere veya jüriye kurulumsuz bağlantı gerektiğinde bir web arayüzüyle sunmak.
