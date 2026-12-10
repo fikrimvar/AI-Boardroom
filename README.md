@@ -8,6 +8,8 @@ AI-Boardroom, farklı yapay zekâ modellerini aynı tartışma panelinde bir ara
 
 **API Ayarları** bölümünden kullanım katmanını ve anahtarları düzenleyebilirsiniz. Bekleme ve yedek model seçenekleri **Gelişmiş Yönlendirme Ayarları** altında bulunur. Bir oturum yarıda kalırsa **Uygulama Planı** sekmesinde mevcut kayıt, **Geçmiş Kayıtlar** bölümünde de oturumun durumu ve varsa son hata görünür.
 
+> **Sıradaki en yakın hedef (`v2.1`):** Bu projeye başlarken tüketici sohbet aboneliklerini yerel masaüstü uygulamalarına resmî olarak bağlamak mümkün değildi. OpenAI’ın yerel ve açık kaynak uygulamalar için açtığı **Sign in with ChatGPT (OAuth/PKCE)** desteğini inceleyerek kullanıcıların ayrı API anahtarı ve bakiye kurulumu olmadan kendi abonelik haklarını hibrit yapıda kullanabilmesi — ardından müzakere motorunun **MCP** ile kodlama ajanlarına bağlanması — [Yol Haritası](YOL_HARITASI.md)’ndaki birinci önceliğimiz hâline geldi.
+
 ## Ekran görüntüleri
 
 ### Tartışma ekranı
