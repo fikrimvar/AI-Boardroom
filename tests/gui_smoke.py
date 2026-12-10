@@ -222,9 +222,9 @@ def main():
                     paid_window.open_details_tab(paid_window.settings_tab)
                     assert paid_window.team_preset_combo.count() == 3 and paid_window.load_team_preset_btn.isVisible()
                     assert paid_window.summary_model_input.text() == config.PAID_PLAN_MODERATOR
-                    assert paid_window.model_library.table.rowCount() == 12
+                    assert paid_window.model_library.table.rowCount() == len(config.PAID_PLAN_MODELS)
                     assert all(paid_window.model_library.table.item(row, 3).text() == "1M token: giriş $1 / çıkış $2"
-                               for row in range(12))
+                               for row in range(len(config.PAID_PLAN_MODELS)))
                     for index, preset in enumerate(config.PLAN_TEAM_PRESETS.values()):
                         paid_window.team_preset_combo.setCurrentIndex(index)
                         paid_window.load_team_preset_btn.click()

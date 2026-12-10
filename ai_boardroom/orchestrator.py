@@ -15,7 +15,7 @@ from .session_log import (PLAN_BODY_HEADING, PLAN_REVIEW_HEADING, PLAN_SECTION_T
                           save_transcript_json, save_summary_md)
 from . import routing
 from .config import (OPENROUTER_MODELS, PAID_PLAN_CRITIC, PAID_PLAN_MODELS, PAID_PLAN_SONNET,
-                     PLAN_ASTRA, PLAN_FABLE, PLAN_HAIKU, PLAN_NEON, PLAN_OPUS, PLAN_SOL)
+                     PLAN_ASTRA, PLAN_FABLE, PLAN_HAIKU, PLAN_MUSE_EMBER, PLAN_NEON, PLAN_OPUS, PLAN_SOL)
 from .plan_options import (DETAIL_PROFILES, FENCED_CODE, OUTPUT_LIMITS, PLAN_REVIEW_MARKER, filter_code_blocks,
                            normalize_plan_options, plan_review, plan_rules, resolve_plan_detail)
 from .routing import RoutePolicy, PolicyError, RoutesExhausted, DailyQuotaExhausted, EmptyResponseError, error_kind, retry_after_seconds
@@ -25,6 +25,7 @@ CALL_DELAY_SECONDS = 3       # her API cagrisindan once bu kadar bekle (free-tie
 MAX_RETRIES = 2               # rate-limit hatasinda ayni saglayiciyi kac kez daha dene
 RETRY_BACKOFF_SECONDS = 10    # yeniden denemeden once ek bekleme
 SUMMARY_FALLBACK_ORDER = ["gemini", "groq", "openai", "anthropic", "openrouter"]
+LOW_REASONING_PLAN_MODELS = frozenset({PLAN_HAIKU, PLAN_MUSE_EMBER})
 HIGH_REASONING_PLAN_MODELS = frozenset({PLAN_NEON, PLAN_OPUS, PLAN_ASTRA, PLAN_FABLE, PLAN_SOL})
 
 RATE_LIMIT_MARKERS = ["429", "rate limit", "ratelimit", "quota", "resource_exhausted", "resource exhausted"]
@@ -1186,7 +1187,7 @@ class DiscussionWorker(QThread):
         job = "summary" if purpose == "summary" else "critic" if model in (PAID_PLAN_CRITIC, PAID_PLAN_SONNET) else "participant"
         limits = DETAIL_PROFILES[self.plan_detail]["output_limits"]
         automatic_limit = limits.get("sonnet", limits[job]) if job == "critic" and model == PAID_PLAN_SONNET else limits[job]
-        if provider == "openrouter" and model == PLAN_HAIKU:
+        if provider == "openrouter" and model in LOW_REASONING_PLAN_MODELS:
             automatic_limit = max(automatic_limit, 12000 if self.plan_detail == "detailed" else 8000)
         elif provider == "openrouter" and model in HIGH_REASONING_PLAN_MODELS:
             automatic_limit = max(automatic_limit, 16000 if job == "summary" or self.plan_detail == "detailed" else 8000)
@@ -1222,7 +1223,7 @@ class DiscussionWorker(QThread):
             options["max_output_tokens"] = limit
             if model == PAID_PLAN_CRITIC:
                 options["reasoning_enabled"] = False
-            elif prov == "openrouter" and model == PLAN_HAIKU:
+            elif prov == "openrouter" and model in LOW_REASONING_PLAN_MODELS:
                 options["reasoning_effort"] = "low"
             elif prov == "openrouter" and model in HIGH_REASONING_PLAN_MODELS and self._request_context.get("purpose") == "summary":
                 options["reasoning_effort"] = "medium"

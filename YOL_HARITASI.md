@@ -2,7 +2,7 @@
 
 Bu belge, çalışan `2.0` sürümünden sonraki öncelikli hedefleri, bilinen teknik borçları ve araştırma konularını sıralar. Mevcut sistemin mimarisi için [MIMARI.md](MIMARI.md) dosyasına bakın.
 
-> **Son güncellemede tamamlananlar (`v2.0`):** 12 plan modeli ve 3 kademeli ekip önayarı, `reasoning_effort` ve dinamik token tavanı koruması, başa/sona yazılan `META` ayırma, `GÜNCELLE` karar takibi, çoklu `Kurul` soru yanıtları, otomatik plan kapsam kontrolü (`plan_review`) ve plan-önce Markdown rapor sırası.
+> **Son güncellemede tamamlananlar (`v2.0`):** 13 plan modeli (4 sağlayıcı ailesi: Google, Anthropic, OpenAI, Meta) ve 3 kademeli ekip önayarı, `reasoning_effort` ve dinamik token tavanı koruması, başa/sona yazılan `META` ayırma, `GÜNCELLE` karar takibi, çoklu `Kurul` soru yanıtları, otomatik plan kapsam kontrolü (`plan_review`) ve plan-önce Markdown rapor sırası.
 
 ## Kısa vade (`v2.1` — Öncelikli Ürün ve Güvenlik Hedefleri)
 
@@ -18,8 +18,8 @@ Bu belge, çalışan `2.0` sürümünden sonraki öncelikli hedefleri, bilinen t
    - **Durum:** Çekirdek motor (`orchestrator.py`, `routing.py`, `api_transport.py`, `session_log.py`) ayrı modüllerdedir; ancak tüm PyQt6 sekmeleri ve ekran geçişleri hâlâ tek `MainWindow` sınıfında toplanmıştır.
    - **Plan:** Önce **Geçmiş Kayıtlar** görünümünü (`history_ui.py`), ardından **Ayarlar** sekmesini (`settings_ui.py`) ayrı panellere ayırmak; arayüz görünürlüğünü düğme durumlarından okumak yerine doğrudan oturum durumundan yönetmek.
 
-4. **Yeni nesil ultra-ekonomik modeller ve gerçek oturum takip sınamaları** ([`config.py`](ai_boardroom/config.py#L47), [`orchestrator.py`](ai_boardroom/orchestrator.py#L637))
-   - OpenRouter’daki `openai/gpt-6-luna`, `meta/muse-ember` gibi daha düşük maliyetli yeni nesil küçük modelleri Türkçe müzakere ve takip formatı uyumu açısından sınayıp uygunsa ekonomik kadroya eklemek.
+4. **Yeni nesil ultra-ekonomik modeller ve gerçek oturum takip sınamaları** ([`config.py`](ai_boardroom/config.py#L48), [`orchestrator.py`](ai_boardroom/orchestrator.py#L637))
+   - OpenRouter’da `meta/muse-ember` (`$0,10/$0,50`) ücretli kütüphaneye, `meta/muse-ember-1.1:free` ücretsiz katmana eklendi ve sıfır `META` uyarısıyla doğrulandı. Promosyon sonrası ücretli `meta/muse-ember-1.1` (`$0,07/$0,35`) ve `openai/gpt-6-luna` gibi yeni küçük modelleri sınayıp uygunsa ekonomik kadroya eklemek.
    - Gerçek oturum kayıtlarını çevrimdışı test örneklerine dönüştürerek nadir kimlik referansı uyuşmazlıklarını ve ortak destek doğruluğunu düzenli sınamak.
 
 5. **Küçük dayanıklılık ve arayüz cilaları**

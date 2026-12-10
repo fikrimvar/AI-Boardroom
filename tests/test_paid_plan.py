@@ -456,22 +456,23 @@ class PaidPlanTests(unittest.TestCase):
 
     def test_reasoning_models_use_profile_budgets_and_chair_effort_on_paid_requests(self):
         self.cfg["routing"]["paid_enabled"] = True
-        haiku = "anthropic/claude-haiku-5.5"
+        low_tier = ("anthropic/claude-haiku-5.5", "meta/muse-ember")
         higher_tier = ("google/gemini-4-neon", "anthropic/claude-opus-5.5", "openai/gpt-6.2-astra",
                        "anthropic/claude-fable-5.2", "openai/gpt-6.2-sol")
         for detail in ("balanced", "detailed"):
-            for model in (haiku, *higher_tier):
+            for model in (*low_tier, *higher_tier):
                 with self.subTest(detail=detail, model=model):
                     self.calls.clear()
                     worker = self.worker(discussion_options={"detail": detail})
                     worker.call_llm({**self.cfg["personas"][0], "model": model}, [], 1)
                     worker.completed_rounds = worker.rounds
                     worker.synthesize(model=model)
-                    participant_limit = 8000 if detail == "balanced" else 12000 if model == haiku else 16000
+                    is_low = model in low_tier
+                    participant_limit = 8000 if detail == "balanced" else 12000 if is_low else 16000
                     self.assertEqual([call["max_output_tokens"] for call in self.calls],
-                                     [participant_limit, participant_limit if model == haiku else 16000])
+                                     [participant_limit, participant_limit if is_low else 16000])
                     self.assertEqual([call.get("reasoning_effort") for call in self.calls],
-                                     ["low", "low"] if model == haiku else [None, "medium"])
+                                     ["low", "low"] if is_low else [None, "medium"])
                     self.assertTrue(all(call.get("reasoning_enabled") is None for call in self.calls))
                     self.assertEqual(worker.api_calls[-1]["output_token_limit"], self.calls[-1]["max_output_tokens"])
 

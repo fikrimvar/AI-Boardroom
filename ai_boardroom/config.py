@@ -13,6 +13,7 @@ SESSIONS_DIR = CONFIG_DIR / "sessions"
 # These suggestions are checked against the catalog before a free request.
 OPENROUTER_MODELS = (
     "liquid/lfm-3-1.7b:free",
+    "meta/muse-ember-1.1:free",
     "nvidia/nemotron-3-ultra-550b-a55b:free",
     "nvidia/nemotron-3.5-lightning:free",
 )
@@ -41,6 +42,7 @@ PLAN_NEON = "google/gemini-4-neon"
 PLAN_OPUS = "anthropic/claude-opus-5.5"
 PLAN_SOL = "openai/gpt-6.2-sol"
 PLAN_HAIKU = "anthropic/claude-haiku-5.5"
+PLAN_MUSE_EMBER = "meta/muse-ember"
 PLAN_ASTRA = "openai/gpt-6.2-astra"
 PLAN_FABLE = "anthropic/claude-fable-5.2"
 PLAN_CHAIR_SHORTCUTS = (
@@ -68,7 +70,7 @@ PLAN_TEAM_PRESETS = {
     },
 }
 PAID_PLAN_MODELS = frozenset({
-    PAID_PLAN_MODERATOR, PAID_PLAN_SONNET, PAID_PLAN_TERRA,
+    PAID_PLAN_MODERATOR, PAID_PLAN_SONNET, PAID_PLAN_TERRA, PLAN_MUSE_EMBER,
     *(persona["model"] for persona in PAID_PLAN_PARTICIPANTS),
     *(model for _, model in PLAN_CHAIR_SHORTCUTS),
     *(model for preset in PLAN_TEAM_PRESETS.values() for model in (*preset["models"], preset["chair"])),

@@ -102,11 +102,11 @@ Aynı konu, aynı 5 tur ve aynı 4 insan müdahalesiyle çalıştırılmış iki
 | Dengeli · Teknik Proje | `openai/gpt-6.1-terra` | `anthropic/claude-sonnet-5.5` | `openai/gpt-6.2-sol` | `google/gemini-4-neon` |
 | Tam Uzman | `google/gemini-4-neon` | `anthropic/claude-opus-5.5` | `openai/gpt-6.2-sol` | `anthropic/claude-opus-5.5` |
 
-Önayarlar iki tur ve dengeli plan ayrıntısıyla açılır. Ekonomik önayar bireysel, Dengeli önayar küçük ekip ölçeğini seçer. Tam Uzman seçili proje ölçeğini korur. İstediğiniz önayarı yükledikten sonra **Ayarlar** içindeki kısayol düğmeleriyle yalnızca Başkan modelini tek tıkla **`openai/gpt-6.2-astra`** veya **`anthropic/claude-fable-5.2`** ile değiştirebilirsiniz. Kadroyu sonraki açılışlar için saklamak üzere **Ayarları Kaydet**’e basın. Model Kütüphanesi 12 plan modelini ve güncel katalog fiyatlarını gösterir.
+Önayarlar iki tur ve dengeli plan ayrıntısıyla açılır. Ekonomik önayar bireysel, Dengeli önayar küçük ekip ölçeğini seçer. Tam Uzman seçili proje ölçeğini korur. İstediğiniz önayarı yükledikten sonra **Ayarlar** içindeki kısayol düğmeleriyle yalnızca Başkan modelini tek tıkla **`openai/gpt-6.2-astra`** veya **`anthropic/claude-fable-5.2`** ile değiştirebilirsiniz. Kadroyu sonraki açılışlar için saklamak üzere **Ayarları Kaydet**’e basın. Model Kütüphanesi 13 plan modelini (Google, Anthropic, OpenAI ve Meta) ve güncel katalog fiyatlarını gösterir; ücretsiz katmanda `meta/muse-ember-1.1:free` de önerilen modeller arasındadır.
 
 İki tur ve üç katılımcıyla plan dahil normal akış yedi model çağrısı yapar. Başkan, **Planı Hazırla** seçildiğinde bir kez çağrılır. Ücretli plan kadrosunda otomatik tekrar ve otomatik yedek model çağrısı kapalıdır.
 
-Otomatik tavanda Haiku 5.5 dengeli profilde 8.000, ayrıntılı profilde 12.000 tokenla ve düşük düşünme düzeyiyle başlar. Gemini 4 Neon, Opus 5.5, GPT‑6.2 Sol, GPT‑6.2 Astra ve Fable 5.2 dengeli tartışmada 8.000, ayrıntılı tartışmada ve Başkan çağrısında 16.000 tokenla başlar. Bu modeller Başkan olarak orta düşünme düzeyini kullanır. Tavan, düşünme ve görünür çıktı tokenlarını birlikte kapsar.
+Otomatik tavanda Haiku 5.5 ve Muse Ember (`meta/muse-ember`) dengeli profilde 8.000, ayrıntılı profilde 12.000 tokenla ve düşük düşünme düzeyiyle başlar. Gemini 4 Neon, Opus 5.5, GPT‑6.2 Sol, GPT‑6.2 Astra ve Fable 5.2 dengeli tartışmada 8.000, ayrıntılı tartışmada ve Başkan çağrısında 16.000 tokenla başlar. Bu modeller Başkan olarak orta düşünme düzeyini kullanır. Tavan, düşünme ve görünür çıktı tokenlarını birlikte kapsar.
 
 **API Kullanımı / Bakiye** sekmesinde erişilebilen kredi bakiyesi ve oturum çağrıları görünür. Hesap sorgusu ile model kataloğu yenileme, model yanıtı üretmez.
 
