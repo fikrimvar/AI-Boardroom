@@ -28,17 +28,17 @@ Bu belge, mevcut çalışan sürümde (`2.0`) **bilinçli olarak sonraya bırak�
 
 ## Orta vade ve ihtiyaç doğduğunda değerlendirilecek seçenekler (`v3.0+`)
 
-6. **Çalışma alanı (disiplin) profilleri ve alana özgü şablonlar** ([`plan_options.py`](ai_boardroom/plan_options.py#L1), [`orchestrator.py`](ai_boardroom/orchestrator.py#L1526))
-   - **Hedef:** Çekirdek müzakere motorunu değiştirmeden uygulamanın yazılım dışı alanlarda da (ör. *Yazılım ve Teknik Tasarım*, *Yaratıcı Yapım — Sinema / Senaryo / Görsel & Müzik*, *Eğitim ve Ders Planı*, *İş Süreci ve Strateji*) doğal biçimde çalışmasını sağlamak.
-   - **Plan:** Kullanıcının oturum başında seçebileceği **Alan Profili** eklemek. Seçilen kategori; varsayılan uzman rollerini (ör. *Senarist / Yönetmen / Sanat Yönetmeni*), yazılım jargonundan arındırılmış tartışma yönergelerini ve o alana uygun varsayılan çıktı şablonunu (ör. yazılımda `Kullan / Yap / Yapma / Doğrula`, senaryo/çekimde `Sahne / Süre / Görsel / Ses / Geçiş`) otomatik yükleyecek.
+6. **Resmî abonelik tabanlı sağlayıcı girişi (`Sign in with ChatGPT` / OAuth PKCE)** ([`config.py`](ai_boardroom/config.py#L172), [`api_transport.py`](ai_boardroom/api_transport.py#L124))
+   - **Hedef:** Aylık abonelik ödeyen kullanıcıların ve projeyi deneyecek değerlendiricilerin, resmî olarak izin veren sağlayıcılarda ayrı API anahtarı oluşturup bakiye yüklemeden kendi abonelik kullanım hakkını yerel AI-Boardroom’a bağlayabilmesi (diğer sağlayıcılarda mevcut API / OpenRouter hattıyla hibrit çalışma).
+   - **Plan:** OpenAI’ın yerel ve açık kaynak uygulamalar için sunduğu *Sign in with ChatGPT* (`OAuth/PKCE`) akışını işletim sistemi anahtar kasası (`v2.1` Madde 1) üzerine kurmak. Bu akış özel sohbet geçmişini veya hafızayı çekmez; yalnızca kullanıcının belirlediği sınırlar içinde abonelik kullanım hakkını güvenli biçimde aktarır.
 
 7. **MCP ve kodlama ajanı entegrasyonu (Claude Code, Codex, OpenCode vb.)** ([`orchestrator.py`](ai_boardroom/orchestrator.py#L112))
    - **Hedef:** AI-Boardroom’u yalnızca tek başına kullanılan bir masaüstü uygulaması olarak değil, mevcut kodlama ajanlarından doğrudan çağrılabilen bir çoklu-model planlama ve karar katmanı olarak konumlandırmak.
    - **Plan:** `DiscussionWorker` içindeki Qt (`QThread` / `pyqtSignal`) bağımlılığını olay geri çağırımlarına (callback) ayırıp aynı müzakere motorunu **MCP (Model Context Protocol)** sunucusu olarak dışarı açmak; böylece kodlama ajanları doğrudan kurul tartışmasını tetikleyip doğrulanmış uygulama görevini kendi akışlarına çekebilecek.
 
-8. **Resmî abonelik tabanlı sağlayıcı girişi (`Sign in with ChatGPT` / OAuth PKCE)** ([`config.py`](ai_boardroom/config.py#L172), [`api_transport.py`](ai_boardroom/api_transport.py#L124))
-   - **Hedef:** Aylık abonelik ödeyen kullanıcıların, resmî olarak izin veren sağlayıcılarda ayrı API anahtarı almadan kendi abonelik kullanım hakkını yerel AI-Boardroom’a bağlayabilmesi (desteklemeyen sağlayıcılarda mevcut API / OpenRouter hattıyla hibrit çalışma).
-   - **Plan:** OpenAI’ın yerel ve açık kaynak uygulamalar için sunduğu *Sign in with ChatGPT* (`OAuth/PKCE`) akışını işletim sistemi anahtar kasası (`v2.1` Madde 1) üzerine kurmak. Bu akış özel sohbet geçmişini veya hafızayı çekmez; yalnızca kullanıcının belirlediği sınırlar içinde abonelik kullanım hakkını güvenli biçimde aktarır.
+8. **Çalışma alanı (disiplin) profilleri ve alana özgü şablonlar** ([`plan_options.py`](ai_boardroom/plan_options.py#L1), [`orchestrator.py`](ai_boardroom/orchestrator.py#L1526))
+   - **Hedef:** Çekirdek müzakere motorunu değiştirmeden uygulamanın yazılım dışı alanlarda da (ör. *Yazılım ve Teknik Tasarım*, *Yaratıcı Yapım — Sinema / Senaryo / Görsel & Müzik*, *Eğitim ve Ders Planı*, *İş Süreci ve Strateji*) doğal biçimde çalışmasını sağlamak.
+   - **Plan:** Kullanıcının oturum başında seçebileceği **Alan Profili** eklemek. Seçilen kategori; varsayılan uzman rollerini (ör. *Senarist / Yönetmen / Sanat Yönetmeni*), yazılım jargonundan arındırılmış tartışma yönergelerini ve o alana uygun varsayılan çıktı şablonunu (ör. yazılımda `Kullan / Yap / Yapma / Doğrula`, senaryo/çekimde `Sahne / Süre / Görsel / Ses / Geçiş`) otomatik yükleyecek.
 
 9. **Büyük kaynaklar için katmanlı bağlam yönetimi (Ar-Ge · A/B/C karşılaştırması)** ([`orchestrator.py`](ai_boardroom/orchestrator.py#L1043))
    - **Hedef:** Uzun metinler (kitap/senaryo, çoklu doküman veya büyük kod depoları) tartışılırken hem maliyeti hem de modellerin odak kaybını (*lost in the middle*) kontrollü yönetmek.
