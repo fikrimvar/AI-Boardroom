@@ -213,6 +213,81 @@ class ReadableReportTests(unittest.TestCase):
             self.assertTrue(out_path.is_file())
             self.assertIn("Okunabilir Oturum Raporu", out_path.read_text(encoding="utf-8"))
 
+    def test_update_reason_on_new_decision_and_review_required_bucket(self):
+        state = {
+            "project": "Güncelleme ve yeniden inceleme regresyon testi.",
+            "timestamp": "2026-12-11T16:00:00",
+            "status": "completed",
+            "participants": [{"name": "Planlayıcı"}, {"name": "Mimar"}],
+            "summary": "## Yap\n1. **Tek adım.** Test metni.",
+            "decisions": [
+                {
+                    "id": "D1",
+                    "ozet": "İlk eşik 5 harf olsun.",
+                    "tur": 1,
+                    "durum": "YERİNİ BIRAKTI",
+                    "proposer": "Mimar",
+                    "replaced_by": "D2",
+                },
+                {
+                    "id": "D2",
+                    "ozet": "Yeni eşik 4 harf olsun.",
+                    "tur": 3,
+                    "durum": "AKTİF",
+                    "proposer": "Mimar",
+                    "message_id": "M8",
+                    "replaces": "D1",
+                    "update_reason": "5 harf kısa girdileri dışarıda bırakıyordu",
+                },
+                {
+                    "id": "D3",
+                    "ozet": "Varsayılan yapılandırma kullanılsın.",
+                    "tur": 2,
+                    "durum": "AKTİF",
+                    "proposer": "Planlayıcı",
+                    "pending_updates": [
+                        {"speaker": "Planlayıcı", "text": "Dosya adı değişsin", "round": 3}
+                    ],
+                    "user_conflicts": [
+                        {"reference": "N1", "speaker": "Mimar", "text": "Kullanıcı notuyla çelişiyor", "round": 3}
+                    ],
+                },
+            ],
+            "assessments": [
+                {
+                    "id": "D2",
+                    "consensus": True,
+                    "supporters": ["Planlayıcı", "Mimar"],
+                    "opponents": [],
+                    "objections": [],
+                    "missing_final_support": [],
+                    "review_required": False,
+                },
+                {
+                    "id": "D3",
+                    "consensus": False,
+                    "supporters": ["Planlayıcı"],
+                    "opponents": [],
+                    "objections": [],
+                    "missing_final_support": ["Mimar"],
+                    "review_required": True,
+                },
+            ],
+        }
+        bundle = build_readable_bundle(state)
+        self.assertEqual(bundle["counts"]["review_required"], 1)
+        self.assertEqual(bundle["counts"]["missing_support"], 0)
+        self.assertEqual(bundle["evolved"][0]["reason"], "5 harf kısa girdileri dışarıda bırakıyordu")
+        self.assertEqual(bundle["evolved"][0]["round"], 3)
+
+        md = build_readable_markdown(state)
+        html = build_readable_html(state)
+        for doc in (md, html):
+            self.assertIn("5 harf kısa girdileri dışarıda bırakıyordu", doc)
+            self.assertIn("Yeniden İnceleme Bekleyen Öneriler", doc)
+            self.assertIn("Dosya adı değişsin", doc)
+            self.assertIn("Kullanıcı notuyla çelişiyor", doc)
+
 
 if __name__ == "__main__":
     unittest.main()

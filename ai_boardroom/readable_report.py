@@ -148,10 +148,12 @@ def build_readable_bundle(state: dict[str, Any]) -> dict[str, Any]:
     """Oturum durum sözlüğünü okunabilir raporun yapısal veri paketine çevirir."""
     decisions = state.get("decisions") or []
     assessments = state.get("assessments") or []
+    decision_map = {str(d.get("id") or ""): d for d in decisions if isinstance(d, dict) and d.get("id")}
     assessment_map = {a.get("id"): a for a in assessments if isinstance(a, dict) and a.get("id")}
 
     agreed: list[dict[str, Any]] = []
     disputed: list[dict[str, Any]] = []
+    review_required_list: list[dict[str, Any]] = []
     missing_support: list[dict[str, Any]] = []
     evolved: list[dict[str, Any]] = []
 
@@ -166,12 +168,16 @@ def build_readable_bundle(state: dict[str, Any]) -> dict[str, Any]:
         ass = assessment_map.get(did) or {}
 
         if dec.get("replaced_by"):
+            new_id = str(dec["replaced_by"])
+            new_dec = decision_map.get(new_id) or {}
+            reason = str(new_dec.get("update_reason") or dec.get("replacement_reason") or "").strip()
             evolved.append(
                 {
                     "old_id": did,
-                    "new_id": str(dec["replaced_by"]),
-                    "round": round_no,
-                    "reason": str(dec.get("replacement_reason") or "").strip(),
+                    "new_id": new_id,
+                    "round": new_dec.get("tur") or round_no,
+                    "message_id": str(new_dec.get("message_id") or "").strip(),
+                    "reason": reason,
                 }
             )
             continue
@@ -182,6 +188,7 @@ def build_readable_bundle(state: dict[str, Any]) -> dict[str, Any]:
                     "old_id": did,
                     "new_id": "İPTAL",
                     "round": round_no,
+                    "message_id": str(dec.get("message_id") or "").strip(),
                     "reason": cancellation_details(dec) or str(dec.get("cancellation") or "").strip(),
                 }
             )
@@ -200,6 +207,27 @@ def build_readable_bundle(state: dict[str, Any]) -> dict[str, Any]:
             elif str(opp).strip():
                 opponents.append({"speaker": str(opp).strip(), "round": None, "reason": ""})
 
+        pending_updates = [
+            {
+                "speaker": str(ch.get("speaker") or ""),
+                "text": str(ch.get("text") or "").strip(),
+                "round": ch.get("round"),
+            }
+            for ch in (dec.get("pending_updates") or [])
+            if isinstance(ch, dict)
+        ]
+        user_conflicts = [
+            {
+                "reference": str(cf.get("reference") or ""),
+                "speaker": str(cf.get("speaker") or ""),
+                "text": str(cf.get("text") or "").strip(),
+                "round": cf.get("round"),
+            }
+            for cf in (dec.get("user_conflicts") or [])
+            if isinstance(cf, dict)
+        ]
+        is_review_required = bool(ass.get("review_required") or pending_updates or user_conflicts)
+
         record = {
             "id": did,
             "label": label_code(did),
@@ -212,6 +240,9 @@ def build_readable_bundle(state: dict[str, Any]) -> dict[str, Any]:
             ],
             "opponents": opponents,
             "missing_support": list(ass.get("missing_final_support") or []),
+            "review_required": is_review_required,
+            "pending_updates": pending_updates,
+            "user_conflicts": user_conflicts,
             "objections": [
                 {
                     "id": str(obj.get("id") or ""),
@@ -228,10 +259,14 @@ def build_readable_bundle(state: dict[str, Any]) -> dict[str, Any]:
 
         if ass.get("consensus") is True:
             agreed.append(record)
-        elif record["objections"] or record["opponents"]:
-            disputed.append(record)
         else:
-            missing_support.append(record)
+            has_dispute = bool(record["objections"] or record["opponents"])
+            if has_dispute:
+                disputed.append(record)
+            if is_review_required:
+                review_required_list.append(record)
+            if not has_dispute and not is_review_required:
+                missing_support.append(record)
 
     questions: list[dict[str, Any]] = []
     for q in state.get("questions") or []:
@@ -321,12 +356,14 @@ def build_readable_bundle(state: dict[str, Any]) -> dict[str, Any]:
         "counts": {
             "agreed": len(agreed),
             "disputed": len(disputed),
+            "review_required": len(review_required_list),
             "missing_support": len(missing_support),
             "evolved": len(evolved),
         },
         "plan_md": _extract_plan_section(str(state.get("summary") or "")),
         "agreed": agreed,
         "disputed": disputed,
+        "review_required": review_required_list,
         "missing_support": missing_support,
         "evolved": evolved,
         "questions": questions,
@@ -364,7 +401,8 @@ def build_readable_markdown(state: dict[str, Any]) -> str:
         (
             f"- **Uzlaşı Durumu:** **{c['agreed']}** uzlaşılan · "
             f"**{c['disputed']}** itirazlı · "
-            f"**{c['missing_support']}** onay kaydı eksik · "
+            + (f"**{c['review_required']}** yeniden inceleme bekleyen · " if c["review_required"] else "")
+            + f"**{c['missing_support']}** onay kaydı eksik · "
             f"**{c['evolved']}** güncellenen/iptal"
         ),
         (
@@ -413,6 +451,20 @@ def build_readable_markdown(state: dict[str, Any]) -> str:
     else:
         lines.append("- Kayıtlı açık itiraz yok.")
 
+    if b["review_required"]:
+        lines.extend(["", "### Yeniden İnceleme Bekleyen Öneriler", ""])
+        for k in b["review_required"]:
+            lines.append(f"- **{k['label']}** *(Tur {k['round']}, {k['proposer']})*: {label_inline_codes(k['summary'])}")
+            for ch in k["pending_updates"]:
+                lines.append(f"  - **{ch['speaker']} gerekçesiz değişiklik önerdi:** {label_inline_codes(ch['text'])}")
+            for cf in k["user_conflicts"]:
+                ref_lbl = label_code(cf["reference"]) if cf["reference"] else "Kullanıcı müdahalesi"
+                lines.append(
+                    f"  - **{ref_lbl} ile olası çelişki ({cf['speaker']}):** {label_inline_codes(cf['text'])}"
+                )
+            if not k["pending_updates"] and not k["user_conflicts"]:
+                lines.append("  - Yeniden inceleme işareti mevcut; insan kontrolü gereklidir.")
+
     if b["user_objections"]:
         lines.extend(["", "### Kullanıcı İtirazları", ""])
         for u in b["user_objections"]:
@@ -447,8 +499,14 @@ def build_readable_markdown(state: dict[str, Any]) -> str:
     if b["evolved"]:
         for g in b["evolved"]:
             new_lbl = label_code(g["new_id"]) if g["new_id"] != "İPTAL" else "İptal edildi"
+            meta_bits = []
+            if g.get("round"):
+                meta_bits.append(f"Tur {g['round']}")
+            if g.get("message_id"):
+                meta_bits.append(label_code(g["message_id"]))
+            meta_txt = f" *({', '.join(meta_bits)})*" if meta_bits else ""
             reason = f" — Gerekçe: {label_inline_codes(g['reason'])}" if g["reason"] else ""
-            lines.append(f"- **{label_code(g['old_id'])} → {new_lbl}**{reason}")
+            lines.append(f"- **{label_code(g['old_id'])} → {new_lbl}**{meta_txt}{reason}")
     if b["opinion_shifts"]:
         for f in b["opinion_shifts"]:
             lines.append(
@@ -580,6 +638,31 @@ def build_readable_html(state: dict[str, Any]) -> str:
         )
     disputed_html = "".join(disputed_cards) or '<p class="muted">Kayıtlı açık itiraz yok.</p>'
 
+    review_html = ""
+    if b["review_required"]:
+        r_cards = []
+        for k in b["review_required"]:
+            r_notes = []
+            for ch in k["pending_updates"]:
+                r_notes.append(
+                    f'<div class="sub-item review-item"><strong>{e(ch["speaker"])} gerekçesiz değişiklik önerdi:</strong> '
+                    f'{_inline_md_to_html(label_inline_codes(ch["text"]))}</div>'
+                )
+            for cf in k["user_conflicts"]:
+                ref_lbl = label_code(cf["reference"]) if cf["reference"] else "Kullanıcı müdahalesi"
+                r_notes.append(
+                    f'<div class="sub-item review-item"><strong>{e(ref_lbl)} ile olası çelişki ({e(cf["speaker"])}):</strong> '
+                    f'{_inline_md_to_html(label_inline_codes(cf["text"]))}</div>'
+                )
+            if not r_notes:
+                r_notes.append('<div class="sub-item review-item">Yeniden inceleme işareti mevcut; insan kontrolü gereklidir.</div>')
+            r_cards.append(
+                f'<div class="card-item"><div class="card-head"><span class="badge review">{e(k["label"])}</span> '
+                f'<span class="meta">Tur {e(str(k["round"]))} · {e(k["proposer"])}</span></div>'
+                f'<p>{_inline_md_to_html(label_inline_codes(k["summary"]))}</p>{"".join(r_notes)}</div>'
+            )
+        review_html = "<h3>Yeniden İnceleme Bekleyen Öneriler</h3>" + "".join(r_cards)
+
     user_obj_html = ""
     if b["user_objections"]:
         u_cards = []
@@ -629,9 +712,15 @@ def build_readable_html(state: dict[str, Any]) -> str:
     shift_items: list[str] = []
     for g in b["evolved"]:
         new_lbl = label_code(g["new_id"]) if g["new_id"] != "İPTAL" else "İptal edildi"
+        meta_bits = []
+        if g.get("round"):
+            meta_bits.append(f"Tur {g['round']}")
+        if g.get("message_id"):
+            meta_bits.append(label_code(g["message_id"]))
+        meta_html = f" <span class='meta'>({e(', '.join(meta_bits))})</span>" if meta_bits else ""
         reason = f" — {label_inline_codes(g['reason'])}" if g["reason"] else ""
         shift_items.append(
-            f"<li><strong>{e(label_code(g['old_id']))} → {e(new_lbl)}</strong>{_inline_md_to_html(reason)}</li>"
+            f"<li><strong>{e(label_code(g['old_id']))} → {e(new_lbl)}</strong>{meta_html}{_inline_md_to_html(reason)}</li>"
         )
     for f in b["opinion_shifts"]:
         shift_items.append(
@@ -681,12 +770,14 @@ def build_readable_html(state: dict[str, Any]) -> str:
   .badge {{ display:inline-block; font-size:0.8rem; font-weight:600; padding:2px 8px; border-radius:6px; margin-right:4px; }}
   .badge.ok {{ background:#ebfbee; color:var(--ok); }}
   .badge.warn {{ background:#fff5f5; color:var(--warn); }}
+  .badge.review {{ background:#fff9db; color:#b35c00; }}
   .badge.info {{ background:#e7f5ff; color:var(--info); }}
   .badge.q {{ background:#f3f0ff; color:var(--q); }}
   .pill {{ display:inline-block; font-size:0.78rem; padding:2px 8px; border-radius:999px; background:#edf2ff; color:var(--accent); white-space:nowrap; }}
   .card-item {{ border:1px solid var(--line); border-radius:10px; padding:12px 15px; margin-bottom:12px; background:#fcfcfd; }}
   .sub-item {{ margin-top:8px; padding:8px 12px; border-radius:8px; font-size:0.93rem; background:#f8f9fa; }}
   .warn-item {{ background:#fff5f5; border-left:3px solid var(--warn); }}
+  .review-item {{ background:#fff9db; border-left:3px solid #e67700; }}
   table {{ width:100%; border-collapse:collapse; margin-top:8px; font-size:0.93rem; }}
   th, td {{ border:1px solid var(--line); padding:9px 11px; text-align:left; vertical-align:top; }}
   th {{ background:#f1f3f9; font-weight:600; }}
@@ -713,6 +804,7 @@ def build_readable_html(state: dict[str, Any]) -> str:
     <div class="stats">
       <div class="stat"><span class="num">{c['agreed']}</span><span class="lbl">Uzlaşılan Karar</span></div>
       <div class="stat"><span class="num">{c['disputed']}</span><span class="lbl">İtiraz / Görüş Ayrılığı</span></div>
+      {f'<div class="stat"><span class="num">{c["review_required"]}</span><span class="lbl">Yeniden İnceleme</span></div>' if c['review_required'] else ''}
       <div class="stat"><span class="num">{c['missing_support']}</span><span class="lbl">Onay Kaydı Eksik</span></div>
       <div class="stat"><span class="num">{len(b['questions'])}</span><span class="lbl">Kurul / Kullanıcı Sorusu</span></div>
       <div class="stat"><span class="num">${t['known_cost_usd']:.4f}</span><span class="lbl">{t['api_calls']} Çağrı · {t['api_errors']} Hata</span></div>
@@ -745,6 +837,7 @@ def build_readable_html(state: dict[str, Any]) -> str:
     {agreed_html}
     <h3>B) Görüş Ayrılığı ve Açık İtirazlar</h3>
     {disputed_html}
+    {review_html}
     {user_obj_html}
     <h3>C) Onay Kaydı Eksik Kalan Öneriler</h3>
     {missing_html}
