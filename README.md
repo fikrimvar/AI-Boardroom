@@ -4,7 +4,7 @@
 
 AI-Boardroom, farklı yapay zekâ modellerini aynı tartışma panelinde bir araya getiren Python ve PyQt6 masaüstü uygulamasıdır. Konuyu, uzmanlık rollerini ve tur sayısını siz belirlersiniz. Katılımcılar gerekçeli görüşler sunar, birbirinin sorularını ele alır ve önerilere destek veya itiraz bildirir. Sonuçta konuşmaları ve dayanaklarını inceleyebileceğiniz bir rapor oluşur.
 
-İlk açılışta **Tartışma**, **Uygulama Planı** ve **Geçmiş Kayıtlar** görünür. Model, kota ve API ayarları **Ayrıntıları Aç** düğmesinin altında bulunur. **Uygulama Görevini Kopyala** ile işi üstlenecek kişiye veya yapay zekâya verilecek görev metnini alın. **Tam Raporu Göster** ile konuşma dökümünü, uzlaşı durumunu ve API günlüğünü inceleyebilirsiniz.
+İlk açılışta **Tartışma**, **Uygulama Planı** ve **Geçmiş Kayıtlar** görünür. Model, kota ve API ayarları **Ayrıntıları Aç** düğmesinin altında bulunur. **Uygulama Görevini Kopyala** ile işi üstlenecek kişiye veya yapay zekâya verilecek görev metnini alın. **Okunabilir Rapor** ile oturumdaki plan, karar, itiraz ve soruları içeriği değiştirmeden insan gözüne uygun düzende (tarayıcıda açılan HTML veya sade Markdown) inceleyin; **Tam Raporu Göster / Kaydet** ile konuşma dökümünü, uzlaşı durumunu ve API günlüğünü alın.
 
 **API Ayarları** bölümünden kullanım katmanını ve anahtarları düzenleyebilirsiniz. Bekleme ve yedek model seçenekleri **Gelişmiş Yönlendirme Ayarları** altında bulunur. Bir oturum yarıda kalırsa **Uygulama Planı** sekmesinde mevcut kayıt, **Geçmiş Kayıtlar** bölümünde de oturumun durumu ve varsa son hata görünür.
 
@@ -17,6 +17,12 @@ AI-Boardroom, farklı yapay zekâ modellerini aynı tartışma panelinde bir ara
 
 ### Geçmiş kayıtlar · Özet ve uygulama planı
 ![Geçmiş kayıtlar, özet ve uygulama planı görünümü](tools/docs/gecmis.png)
+
+### Okunabilir oturum raporu (HTML · özet kartları)
+![Okunabilir oturum raporu üst özet kartları ve hızlı gezinme](tools/docs/okuma_1.png)
+
+### Okunabilir oturum raporu (HTML · kararlar ve açık itirazlar)
+![Okunabilir oturum raporu kararlar, görüş ayrılıkları ve açık itirazlar görünümü](tools/docs/okuma_2.png)
 
 ### Kurul ve rol ayarları
 ![Başkan ve katılımcı rol ayarları](tools/docs/ayarlar_2.png)
@@ -115,7 +121,7 @@ Otomatik tavanda Haiku 5.5 ve Muse Ember (`meta/muse-ember`) dengeli profilde 8.
 
 ## Oturum kayıtları
 
-Her oturum bir yerel klasöre kaydedilir. **Geçmiş Kayıtlar** sekmesinde seçili oturumu **Özet ve Plan**, **Tartışma** ve **Teknik Kayıtlar** görünümleri arasında geçiş yaparak inceleyebilir; **?** ile rapor terimlerini görebilir, **Yazdır / PDF** ile aktif görünümü yazdırıp PDF olarak kaydedebilir, **Uygulama Görevini Kopyala** ile yalnızca görev metnini alabilir veya **Tam Kaydı Dışa Aktar (.md)** ile Markdown dosyası oluşturabilirsiniz.
+Her oturum bir yerel klasöre kaydedilir. **Geçmiş Kayıtlar** sekmesinde seçili oturumu **Özet ve Plan**, **Tartışma** ve **Teknik Kayıtlar** görünümleri arasında geçiş yaparak inceleyebilir; **?** ile rapor terimlerini görebilir, **Yazdır / PDF** ile aktif görünümü yazdırıp PDF olarak kaydedebilir, **Uygulama Görevini Kopyala** ile yalnızca görev metnini alabilir, **Okunabilir Rapor** menüsünden insan okumasına uygun HTML/Markdown çıktısını tarayıcıda açıp kaydedebilir veya **Tam Kaydı Dışa Aktar (.md)** ile yapay zekâ ajanlarına ve teknik denetime uygun tam Markdown kaydını oluşturabilirsiniz.
 
 Uygulama açılırken yarım kalmış bir oturum bulunursa **Kaldığı Yerden Devam Et** ve **Yeni Oturum** seçenekleri görünür. Devam seçeneği son kaydı açar ve model çağrısı için seçiminizi bekler. Kaydedilmiş yanıtlar yeniden istenmez. Turlar tamamlanmışsa **Planı Hazırla** adımına dönülür. **Yeni Oturum** seçildiğinde önceki kayıt Geçmiş Kayıtlar'da kalır.
 
@@ -124,6 +130,7 @@ Uygulama açılırken yarım kalmış bir oturum bulunursa **Kaldığı Yerden D
 | `transcript.json` | Konuşmalar, tur durumu, görüşler, karar güncellemeleri, sorular, itirazlar, plan kontrol teşhisi, model devirleri ve API günlüğü |
 | `ozet.md` | Tamamlanan oturumun kanıtları, nihai önerisi ve tam konuşma dökümü |
 | `oturum_raporu.md` | Durdurulan veya eksik kalan oturumun mevcut kayıtları |
+| `okunabilir_rapor.html` | **Okunabilir Rapor → Tarayıcıda Aç** seçildiğinde oluşturulan, tek dosyalık ve yazdırılabilir insan okuma görünümü |
 
 Uygulama ayrı bir veritabanı dosyası veya kurulu ayar dosyası gerektirmez; ilk açılışta kendi profil klasörünü, varsayılan `config.json` dosyasını ve `sessions/` dizinini otomatik oluşturur. Varsayılan kayıt yolu Windows’ta `%USERPROFILE%\.yz_panel`, macOS ve Linux’ta `~/.yz_panel` klasörüdür. API anahtarları ve oturum kayıtları yalnızca yerel cihazda saklanır; gerçek API çağrısı yapıldığında ilgili konu ve tartışma bağlamı seçilen sağlayıcıya (OpenRouter vb.) gönderilir. Sonuçları uygulamadan önce rapordaki gerekçeleri ve alıntılanan görüşleri inceleyin.
 

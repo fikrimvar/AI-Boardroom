@@ -27,6 +27,8 @@ from .orchestrator import DiscussionWorker, SummaryWorker
 from .session_log import (new_session_dir, build_summary_report, build_tracking_html, load_session_report,
                           build_api_html, read_session_state, session_status_label, extract_application_task,
                           load_history_views, extract_plan_review)
+from .readable_report import (build_readable_html, build_readable_markdown,
+                              load_session_state, write_readable_html)
 from .routing import DEFAULT_ROUTING, RoutePolicy
 from .model_ui import ModelLibrary, ModelPicker
 from .activity_ui import ActivityPanel
@@ -612,8 +614,18 @@ class MainWindow(QMainWindow):
         self.copy_task_btn.setEnabled(False)
         self.copy_task_btn.clicked.connect(self.on_copy_task)
         btn_row.addWidget(self.copy_task_btn)
+        self.readable_report_btn = QPushButton("Okunabilir Rapor")
+        self.readable_report_btn.setAccessibleName("Okunabilir Rapor (İnsan Okuması)")
+        self.readable_report_btn.setToolTip("Oturumu insan gözüne uygun okunabilir düzende (HTML veya sade Markdown) tarayıcıda açar ya da kaydeder.")
+        self.readable_report_btn.setEnabled(False)
+        readable_menu = QMenu(self.readable_report_btn)
+        readable_menu.addAction("Tarayıcıda Aç (.html)", self.on_open_readable_html)
+        readable_menu.addAction("HTML Olarak Kaydet…", self.on_export_readable_html)
+        readable_menu.addAction("Okunabilir Özet Kaydet (.md)", self.on_export_readable_md)
+        self.readable_report_btn.setMenu(readable_menu)
+        btn_row.addWidget(self.readable_report_btn)
         self.export_btn = QPushButton("Tam Raporu Kaydet")
-        self.export_btn.setToolTip("Planı ve oturum kayıtlarını bir Markdown dosyasına kaydeder.")
+        self.export_btn.setToolTip("Planı ve tüm teknik oturum kayıtlarını (yapay zekâ/ajan kullanımına uygun) Markdown dosyasına kaydeder.")
         self.export_btn.setEnabled(False)
         self.export_btn.clicked.connect(self.on_export_md)
         btn_row.addWidget(self.export_btn)
@@ -720,6 +732,7 @@ class MainWindow(QMainWindow):
         right_layout.addLayout(header)
 
         self.history_views = None
+        self.history_state = None
         self.history_view = QTextBrowser()
         self.history_view.setObjectName("readingView")
         self.history_view.setAccessibleName("Geçmiş oturum raporu")
@@ -729,8 +742,17 @@ class MainWindow(QMainWindow):
         self.copy_history_task_btn.setToolTip("Yalnızca seçili oturumdaki uygulama görevinin metnini kopyalar.")
         self.copy_history_task_btn.clicked.connect(self.copy_history_task)
         actions.addWidget(self.copy_history_task_btn)
+        self.readable_history_btn = QPushButton("Okunabilir Rapor")
+        self.readable_history_btn.setAccessibleName("Geçmiş Okunabilir Rapor (İnsan Okuması)")
+        self.readable_history_btn.setToolTip("Seçili oturumu insan gözüne uygun okunabilir düzende (HTML veya sade Markdown) tarayıcıda açar ya da kaydeder.")
+        readable_history_menu = QMenu(self.readable_history_btn)
+        readable_history_menu.addAction("Tarayıcıda Aç (.html)", self.on_open_history_readable_html)
+        readable_history_menu.addAction("HTML Olarak Kaydet…", self.on_export_history_readable_html)
+        readable_history_menu.addAction("Okunabilir Özet Kaydet (.md)", self.on_export_history_readable_md)
+        self.readable_history_btn.setMenu(readable_history_menu)
+        actions.addWidget(self.readable_history_btn)
         self.export_history_btn = QPushButton("Tam Kaydı Dışa Aktar (.md)")
-        self.export_history_btn.setToolTip("Tam oturum kaydını Markdown dosyasına kaydeder.")
+        self.export_history_btn.setToolTip("Tüm konuşma, müzakere ve API günlüklerini içeren tam teknik kaydı (yapay zekâ/ajan kullanımına uygun) Markdown dosyasına kaydeder.")
         self.export_history_btn.clicked.connect(self.on_export_history_md)
         actions.addWidget(self.export_history_btn)
         actions.addStretch(1)
@@ -1325,12 +1347,14 @@ class MainWindow(QMainWindow):
     def on_history_select(self, current, previous):
         self.resume_history_btn.setEnabled(False)
         self.history_views = None
+        self.history_state = None
         if not current:
             self.show_history_view()
             return
         session_name = current.data(Qt.ItemDataRole.UserRole)
         try:
             self.history_views, state = load_history_views(SESSIONS_DIR / session_name)
+            self.history_state = state if isinstance(state, dict) and "status" in state else None
             if self.history_modes.currentIndex() != 0:
                 self.history_modes.setCurrentIndex(0)
             else:
@@ -1338,6 +1362,7 @@ class MainWindow(QMainWindow):
             self.resume_history_btn.setEnabled(not self._busy() and DiscussionWorker.can_resume_round(state))
         except Exception:
             self.history_views = None
+            self.history_state = None
             self.show_history_view()
             self.history_view.setPlainText("Kayıt okunamadı. Dosyaları veya disk erişimini kontrol edin.")
 
@@ -1346,6 +1371,7 @@ class MainWindow(QMainWindow):
         self.history_modes.setEnabled(views is not None)
         self.print_history_btn.setEnabled(views is not None)
         self.export_history_btn.setEnabled(views is not None)
+        self.readable_history_btn.setEnabled(self.history_state is not None)
         index = self.history_modes.currentIndex()
         self.copy_history_task_btn.setVisible(bool(views and views.task and index == 0))
         if views is None:
@@ -1537,6 +1563,82 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
+    def _current_readable_state(self):
+        if getattr(self, "session_dir", None):
+            saved = load_session_state(self.session_dir)
+            if saved:
+                return saved
+        if self.worker:
+            snap = self.worker.snapshot()
+            snap.setdefault("project", self.worker.project)
+            return snap
+        return None
+
+    def _selected_history_session_and_state(self):
+        current = self.history_list.currentItem()
+        if not current:
+            return None, None
+        session_name = current.data(Qt.ItemDataRole.UserRole)
+        session_path = SESSIONS_DIR / session_name
+        state = load_session_state(session_path) or self.history_state
+        return session_path, state
+
+    def _open_readable_html_for(self, session_path, state):
+        if not state or not session_path:
+            QMessageBox.warning(self, "Okunabilir Rapor", "Bu kayıt için yapılandırılmış oturum verisi bulunamadı.")
+            return
+        try:
+            html_path = write_readable_html(session_path, state)
+        except Exception:
+            QMessageBox.warning(self, "Okunabilir Rapor", "HTML raporu oluşturulamadı. Disk erişimini kontrol edin.")
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(html_path))):
+            QMessageBox.warning(self, "Okunabilir Rapor", "Rapor tarayıcıda açılamadı; oturum klasöründen açabilirsiniz.")
+
+    def _save_readable_for(self, state, default_name, fmt):
+        if not state:
+            QMessageBox.warning(self, "Okunabilir Rapor", "Bu kayıt için yapılandırılmış oturum verisi bulunamadı.")
+            return
+        if fmt == "html":
+            title, ext_filter = "Okunabilir Raporu Kaydet (HTML)", "HTML Dosyaları (*.html);;Tüm Dosyalar (*)"
+            suggested = f"{default_name}_okunabilir.html"
+            content = build_readable_html(state)
+        else:
+            title, ext_filter = "Okunabilir Özeti Kaydet (Markdown)", "Markdown Dosyaları (*.md);;Tüm Dosyalar (*)"
+            suggested = f"{default_name}_okunabilir.md"
+            content = build_readable_markdown(state)
+        file_path, _ = QFileDialog.getSaveFileName(self, title, suggested, ext_filter)
+        if file_path:
+            try:
+                Path(file_path).write_text(content, encoding="utf-8")
+            except Exception:
+                QMessageBox.warning(self, "Okunabilir Rapor", "Dosya kaydedilemedi.")
+
+    def on_open_readable_html(self):
+        self._open_readable_html_for(getattr(self, "session_dir", None), self._current_readable_state())
+
+    def on_export_readable_html(self):
+        name = self.session_dir.name if getattr(self, "session_dir", None) else "oturum"
+        self._save_readable_for(self._current_readable_state(), name, "html")
+
+    def on_export_readable_md(self):
+        name = self.session_dir.name if getattr(self, "session_dir", None) else "oturum"
+        self._save_readable_for(self._current_readable_state(), name, "md")
+
+    def on_open_history_readable_html(self):
+        session_path, state = self._selected_history_session_and_state()
+        self._open_readable_html_for(session_path, state)
+
+    def on_export_history_readable_html(self):
+        session_path, state = self._selected_history_session_and_state()
+        name = session_path.name if session_path else "oturum"
+        self._save_readable_for(state, name, "html")
+
+    def on_export_history_readable_md(self):
+        session_path, state = self._selected_history_session_and_state()
+        name = session_path.name if session_path else "oturum"
+        self._save_readable_for(state, name, "md")
+
     def on_save_settings(self, show_message=True):
         self.collect_settings()
         try:
@@ -1703,6 +1805,7 @@ class MainWindow(QMainWindow):
         self.full_report_btn.setChecked(False)
         self.full_report_btn.setEnabled(False)
         self.copy_task_btn.setEnabled(False)
+        self.readable_report_btn.setEnabled(False)
         self.export_btn.setEnabled(False)
         self.summary_view.clear()
         self.plan_actions.hide()
@@ -2055,6 +2158,7 @@ class MainWindow(QMainWindow):
                     session_status=status, state=state)
                 self.last_plan_md = self.last_summary_md = report
                 self.summary_view.setMarkdown(report)
+                self.readable_report_btn.setEnabled(True)
                 self.export_btn.setEnabled(True)
         self.update_api_readiness()
         self.update_output_retry_labels()
@@ -2143,6 +2247,7 @@ class MainWindow(QMainWindow):
         self.full_report_btn.setChecked(False)
         self.full_report_btn.setEnabled(bool(self.last_plan_md))
         self.copy_task_btn.setEnabled(bool(self.last_plan_md))
+        self.readable_report_btn.setEnabled(True)
         self.export_btn.setEnabled(True)
         self.show_full_report(False)
         self.plan_status_label.setText(f"{self.worker.completed_rounds}/{self.worker.rounds} tur tamamlandı. Uygulamadan önce önerileri gözden geçirin.")
