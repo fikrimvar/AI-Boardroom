@@ -11,12 +11,14 @@ Bu belge, AI-Boardroom’un ürettiği uygulama planının harici bir modele/kod
 
 ## İki Girdi Biçimi Karşılaştırması
 
-| Deneme | Modele Verilen Girdi | Giriş / Çıkış Token | Bitiş | Maliyet | Sonuç |
+| Deneme | Modele Verilen Girdi ve İstek Ayarı | Giriş / Çıkış Token | Bitiş | Maliyet | Gözlem |
 | --- | --- | --- | --- | --- | --- |
-| **1. Ham tam rapor** | Tüm 639 satırlık rapor (API günlüğü ve tur dökümü dahil, `max_tokens: 1800`) | `23.000` / `1.860` | `length` | `$0` | Model düşünme bütçesini bağlamda tüketti; görünür çıktı kesildi. |
-| **2. Yalnızca Uygulama Görevi** | **Uygulama Görevini Kopyala** çıktısı (`Kullan / Yap / Yapma / Doğrula`, `reasoning: low`) | `2.871` / `1.417` | `stop` | `$0` | ~8 saniyede kapsam dışı ihlali olmadan eksiksiz dizin ağacı ve kontrol listesi üretti. |
+| **1. Ham tam rapor** | Tüm 639 satırlık rapor (API günlüğü ve tur dökümü dahil · `max_tokens: 1800`, varsayılan düşünme düzeyi) | `23.000` / `1.860`* | `length` | `$0` | Düşünme + çıktı toplamı çıkış tavanına takıldı; görünür yanıt kesildi. |
+| **2. Yalnızca Uygulama Görevi** | **Uygulama Görevini Kopyala** çıktısı (`Kullan / Yap / Yapma / Doğrula` · `max_tokens: 4500`, `reasoning: low`) | `2.871` / `1.417` | `stop` | `$0` | ~8 saniyede beklenen dosya ağacını, kapsam sınırlarını ve insan onayı noktalarını çıkardı. |
 
-> **Temel çıkarım:** Harici bir kodlama ajanına veya modele yüzlerce satırlık ham tartışma ve API günlüğünü vermek yerine, AI-Boardroom’un **Uygulama Görevini Kopyala** çıktısını vermek hem bağlamı 8 kat küçültür hem de plan sadakatini belirgin biçimde artırır.
+*\*Not: İlk denemede `max_tokens: 1800` istenmesine karşın sağlayıcı kullanım bilgisinde `completion_tokens: 1860` raporlandı (düşünme tokenı ve durdurma sınırı yuvarlaması kaynaklı küçük sapma).*
+
+> **Metodoloji notu ve temel çıkarım:** İki denemede çıkış tavanı (`1800` vs `4500`) ve düşünme ayarı (`varsayılan` vs `low`) farklı olduğu için ilk denemedeki kesilme yalnızca girdi biçimine bağlanmaz. Doğrudan ölçülen ve kesin olan fark şudur: **Bu örnekte yalnızca uygulama görevini vererek yaklaşık sekizde bir giriş tokenıyla (`23.000` → `2.871`, ~%88 azalma) beklenen dosya ağacını, kapsam sınırlarını ve insan onayı noktalarını çıkarabildik.**
 
 ---
 
@@ -72,6 +74,8 @@ Bu belge, AI-Boardroom’un ürettiği uygulama planının harici bir modele/kod
 
 | Ölçüt | Beklenen (Kaynak Plan) | Test Sonucu |
 | --- | --- | --- |
-| **Mimari ve dosya adları** | `server.js`, `data/recipes.json`, `data/ingredients.json`, `public/`, `test/`, Node.js + Express + `node:test` | **Tam uyum** — ek framework veya gereksiz katman eklenmedi. |
-| **Kapsam dışı (“Yapma”) uyumu** | Veritabanı, fotoğraf, hesap, kişisel geçmiş, yerel model, Base64 linki, 200 tarif yok | **Tam uyum** — yasaklı hiçbir dosya veya klasör üretilmedi. |
-| **İnsan onayı sınırları** | API gönderimi, bütçe tavanı ve anahtar onayı olmadan model kapalı; belirsiz girdide kullanıcı seçimi | **Tam uyum** — hem bütçe/API kilidi hem çalışma zamanı belirsizlikleri yakalandı. |
+| **Mimari ve dosya adları** | `server.js`, `data/recipes.json`, `data/ingredients.json`, `public/`, `test/`, Node.js + Express + `node:test` | **Yapısal uyum** — ek framework veya gereksiz katman eklenmedi. |
+| **Kapsam dışı (“Yapma”) uyumu** | Veritabanı, fotoğraf, hesap, kişisel geçmiş, yerel model, Base64 linki, 200 tarif yok | **Sınır uyumu** — yasaklı hiçbir dosya veya klasör üretilmedi. |
+| **İnsan onayı sınırları** | API gönderimi, bütçe tavanı ve anahtar onayı olmadan model kapalı; belirsiz girdide kullanıcı seçimi | **Sınır uyumu** — hem bütçe/API kilidi hem çalışma zamanı belirsizlikleri yakalandı. |
+
+> **Test kapsamı sınırı:** Bu deneme, kod yazılmadan planın **yapısının ve kritik sınırlarının** doğru anlaşıldığını gösterir. Harcama sayacının sunucu yeniden başlatıldığında sıfırlanmaması veya hata anında form girdilerinin korunması gibi çalışma zamanı davranışları ile kabul kontrolleri, çalışan uygulama üzerinde ayrı test edilmelidir.
