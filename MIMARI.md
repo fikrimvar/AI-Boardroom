@@ -17,7 +17,7 @@ flowchart TB
         TRANSPORT["Model Taşıma Katmanı (api_transport.py)"]
     end
 
-    DISK[("Yerel Profil · ~/.yz_panel (config.py, session_log.py)")]
+    DISK[("Yerel Profil · ~/.yz_panel (config.py, session_log.py, readable_report.py)")]
     API(("OpenRouter / Seçili Sağlayıcı API"))
 
     UI -->|Oturum başlat, müdahale, onay| ORCH
@@ -86,10 +86,10 @@ sequenceDiagram
     end
 ```
 
-1. [**Tartışmayı Başlat**](ai_boardroom/main.py#L1642), konu ve ayarları kontrol edip tartışma işçisini başlatır. İşçi, ilgili role başlangıç şartlarını, kronolojik kullanıcı müdahalelerini, önceki turun kısaltılmış konuşma kaydını, o ana kadarki tur bağlamını ve yapılandırılmış müzakere belleğini verir. [Önceki tur bağlamı](ai_boardroom/orchestrator.py#L1043)
+1. [**Tartışmayı Başlat**](ai_boardroom/main.py#L1744), konu ve ayarları kontrol edip tartışma işçisini başlatır. İşçi, ilgili role başlangıç şartlarını, kronolojik kullanıcı müdahalelerini, önceki turun kısaltılmış konuşma kaydını, o ana kadarki tur bağlamını ve yapılandırılmış müzakere belleğini verir. [Önceki tur bağlamı](ai_boardroom/orchestrator.py#L1043)
 2. [**Soru, itiraz ve güncellemeler**](ai_boardroom/orchestrator.py#L261) kayda kimlikleriyle eklenir. Kurula sorulan kullanıcı soruları birden fazla rolün yanıtını saklayabilir. Model yanıtındaki `META` alanı baştan veya sondan güvenle ayrılır; asıl görüş korunur. Ortak destek değerlendirmesi, son tam kurul turundaki geçerli destekleri, sonraki karşı oyları, açık itirazları ve yeniden inceleme işaretlerini esas alır. [Yanıt ayrıştırma](ai_boardroom/orchestrator.py#L637) · [Ortak destek hesabı](ai_boardroom/orchestrator.py#L951)
 3. **Eksik yanıtlar** oturum kaydında korunur. Kalan roller değerlendirildikten sonra kullanıcı eksik rolü yeniden deneyebilir veya uygun bir model varsa devri seçebilir. Ücretli plan profilinde token sınırına takılan yanıt için sistem sonraki denemenin tavanını hesaplar. İstek, kullanıcı **Tavanı Artır ve Dene** seçtiğinde gönderilir. [Yeniden deneme hesabı](ai_boardroom/orchestrator.py#L1202)
-4. [**Planı Hazırla**](ai_boardroom/main.py#L1879) seçilince başkan modeli tartışmanın temizlenmiş dayanaklarından bir uygulama görevi üretir. [`plan_review`](ai_boardroom/plan_options.py#L101) başlangıç şartlarının ve kullanıcı müdahalelerinin plandaki karşılıklarını bölüm ve adım bazında denetler. Rapor diske yazılırken uygulama planı en üste, kanıtlar ve konuşmalar altına yerleştirilir. [Dayanak raporu](ai_boardroom/orchestrator.py#L987) · [Başkanın çağrısı](ai_boardroom/orchestrator.py#L1639)
+4. [**Planı Hazırla**](ai_boardroom/main.py#L1982) seçilince başkan modeli tartışmanın temizlenmiş dayanaklarından bir uygulama görevi üretir. [`plan_review`](ai_boardroom/plan_options.py#L101) başlangıç şartlarının ve kullanıcı müdahalelerinin plandaki karşılıklarını bölüm ve adım bazında denetler. Rapor diske yazılırken uygulama planı en üste, kanıtlar ve konuşmalar altına yerleştirilir. [Dayanak raporu](ai_boardroom/orchestrator.py#L987) · [Başkanın çağrısı](ai_boardroom/orchestrator.py#L1639)
 
 ## Dosya haritası
 
@@ -108,6 +108,7 @@ sequenceDiagram
 | [`classroom_style.py`](ai_boardroom/classroom_style.py) | Ortak Qt stilleri, renkler, tablolar ve klavye odak göstergeleri. |
 | [`config.py`](ai_boardroom/config.py) | Yerel ayarlar, ayar yedekleri, 12 plan modeli ve 3 kademeli ekip önayarı. |
 | [`session_log.py`](ai_boardroom/session_log.py) | Oturum dosyalarını güvenli biçimde yazma, plan-önce Markdown rapor üretimi, görev metnini ayırma ve Geçmiş Kayıtlar görünümleri. |
+| [`readable_report.py`](ai_boardroom/readable_report.py) | Oturum kayıtlarını (`transcript.json`) içeriği değiştirmeden tek dosyalık okunabilir HTML (`okunabilir_rapor.html`) ve sade Markdown görünümüne dönüştürme. |
 | [`tools/create_windows_shortcut.ps1`](tools/create_windows_shortcut.ps1) | Uygulama simgesini kullanan Windows masaüstü kısayolunu oluşturma. |
 
 ## Yerel kayıt ve sağlayıcıya giden veriler
@@ -116,13 +117,13 @@ sequenceDiagram
 | --- | --- |
 | API anahtarları | Yerel profilin `config.json` dosyasında ve ayar yedeklerinde düz metin olarak saklanır. Sağlayıcı çağrılarında kimlik doğrulamak için kullanılır. |
 | Müzakere bağlamı | Model çağrısında konu, rol talimatı ve ilgili tartışma kayıtları seçilen sağlayıcıya iletilir. |
-| Oturum kayıtları | Yerel `sessions/` klasöründe `transcript.json`, tamamlanan oturum için `ozet.md`, eksik oturum için `oturum_raporu.md` tutulur. Geçmiş Kayıtlar bu dosyalardan okunur. |
+| Oturum kayıtları | Yerel `sessions/` klasöründe `transcript.json`, tamamlanan oturum için `ozet.md`, eksik oturum için `oturum_raporu.md` ve kullanıcı istediğinde `okunabilir_rapor.html` tutulur. Geçmiş Kayıtlar bu dosyalardan okunur. |
 | Teknik hata bilgileri | Model taşıma süreci ham SDK hata içeriği yerine hata sınıfı, HTTP durumu ve yeniden deneme bilgisi gibi alanları üst sürece iletir. |
 
 Varsayılan profil Windows’ta `%USERPROFILE%\.yz_panel`, macOS ve Linux’ta `~/.yz_panel` altında bulunur. Ayar ve kayıt dosyaları proje deposunun dışındadır. [Yerel ayarlar](ai_boardroom/config.py#L172) · [Dosya yazımı](ai_boardroom/session_log.py#L58)
 
 ## Testler
 
-- [`Test.bat`](Test.bat) Windows’ta çevrimdışı birim testlerini çalıştırır. [`test_boardroom.py`](tests/test_boardroom.py) müzakere ve kurtarmayı, [`test_routing.py`](tests/test_routing.py) ve [`test_paid_plan.py`](tests/test_paid_plan.py) model politikasını ve plan kontrolünü, [`test_transport.py`](tests/test_transport.py) süre sınırı ve süreç temizliğini sınar.
+- [`Test.bat`](Test.bat) Windows’ta çevrimdışı birim testlerini çalıştırır. [`test_boardroom.py`](tests/test_boardroom.py) müzakere ve kurtarmayı, [`test_routing.py`](tests/test_routing.py) ve [`test_paid_plan.py`](tests/test_paid_plan.py) model politikasını ve plan kontrolünü, [`test_transport.py`](tests/test_transport.py) süre sınırı ve süreç temizliğini, [`test_readable_report.py`](tests/test_readable_report.py) ise okunabilir HTML/Markdown rapor dönüşümünü sınar.
 - [`gui_smoke.py`](tests/gui_smoke.py) geçici kayıtlar ve test yanıtlarıyla Qt arayüzündeki oturum, rapor ve PDF akışlarını çalıştırır.
 - [`tools/`](tools/) altındaki canlı model kontrol betikleri, gerçek API çağrıları için açıkça `--run` seçeneği ister.
