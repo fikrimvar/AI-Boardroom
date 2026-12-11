@@ -97,6 +97,7 @@ Aynı konu, aynı 5 tur ve aynı 4 insan müdahalesiyle çalıştırılmış iki
 | --- | --- | --- |
 | [ORNEK_RAPOR_GIRIS.md](ORNEK_RAPOR_GIRIS.md) | Giriş/standart kadro (`Flash Lite` · `Haiku 4.5` · `GPT‑5.4 mini` → **`GPT‑5.4 mini`**) | Sade MVP planı; 40 takip uyarısı, 9/14 plan kontrol eşleşmesi |
 | [ORNEK_RAPOR_UZMAN_BASKAN.md](ORNEK_RAPOR_UZMAN_BASKAN.md) | **Ekonomik · Uzman Başkan** (`Flash Lite` · `Haiku 5.5` · `GPT‑5.4 mini` → **`GPT‑6.2 Sol`**) | Üretim düzeyinde ayrıntılı plan; 28 takip uyarısı, 2 karar güncellemesi, 5 görüş değişikliği ve **15/15 sıfır uyarılı plan kontrolü** *(tekrarsız normal 5 tur maliyeti ~`$0,15`)* |
+| [ORNEK_PLAN_ANLAMA_TESTI.md](ORNEK_PLAN_ANLAMA_TESTI.md) | Üretim öncesi devir testi (`meta/muse-ember-1.1:free` — `$0`) | Uzman Başkan planının yalnızca **Uygulama Görevi** bölümüyle harici bir ücretsiz modele devredildiğinde kapsam dışı ihlali olmadan birebir dizin ağacı ve onay listesi çıkardığını doğrular |
 
 ## Modeller ve kullanım
 
@@ -136,7 +137,7 @@ Uygulama ayrı bir veritabanı dosyası veya kurulu ayar dosyası gerektirmez; i
 
 ## Proje yapısı
 
-Bir oturumun arayüzden model çağrısına ve yerel rapora nasıl ulaştığını [Mimari ve Kod Bağlam Haritası](MIMARI.md), bilinen teknik borçları ve sonraki adımları [Yol Haritası](YOL_HARITASI.md), uygulamanın aynı senaryoda farklı model kadrolarıyla ürettiği gerçek çıktıları ise [Giriş Kadrosu Raporu](ORNEK_RAPOR_GIRIS.md) ve [Ekonomik · Uzman Başkan Raporu](ORNEK_RAPOR_UZMAN_BASKAN.md) gösterir.
+Bir oturumun arayüzden model çağrısına ve yerel rapora nasıl ulaştığını [Mimari ve Kod Bağlam Haritası](MIMARI.md), bilinen teknik borçları ve sonraki adımları [Yol Haritası](YOL_HARITASI.md), uygulamanın aynı senaryoda farklı model kadrolarıyla ürettiği gerçek çıktıları [Giriş Kadrosu Raporu](ORNEK_RAPOR_GIRIS.md) ile [Ekonomik · Uzman Başkan Raporu](ORNEK_RAPOR_UZMAN_BASKAN.md), çıkan planın harici bir ücretsiz modele devredilerek doğrulandığı testi ise [Örnek Plan Anlama Testi](ORNEK_PLAN_ANLAMA_TESTI.md) gösterir.
 
 ```text
 ai_boardroom/  Masaüstü arayüzü, müzakere motoru, model yönlendirme ve kayıt
