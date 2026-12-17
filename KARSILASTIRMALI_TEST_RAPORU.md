@@ -182,3 +182,68 @@ Atölye görüşmesine kadar mevcut kod ve test sonuçları korunacaktır. Gör�
 
 **Atölyeye taşınan temel araştırma sorusu:**  
 *Çoklu yapay zekâ müzakeresinin keşif avantajını korurken aşırı mühendisliği, süreyi ve maliyeti nasıl kontrol edebiliriz?*
+
+---
+
+## 7. Senaryo 2 — Çelişkili Kısıtlı Zor Problem (Fotoğraf ve Video Ekipman Rezervasyonu)
+
+İlk apartman senaryosunun görece basit olması nedeniyle, aynı gün (**2026-12-17**) içinde birbirleriyle çelişen gerçek teknik kısıtlar barındıran ikinci bir problem üzerinde **3 turluk etkileşimli** karşılaştırmalı test yürütüldü.
+
+### 7.1 Problem ve İki Canlı Kullanıcı Kısıtı
+
+> **Başlangıç problemi (`K0`):** Küçük bir fotoğraf ve video topluluğumuz var. Üyeler ortak kamera, lens, mikrofon ve ışık ekipmanlarını kullanıyor. Ekipmanlar önceden rezerve edilebiliyor ancak çekimler bazen uzuyor, teslimatlar gecikiyor veya rezervasyonlar iptal ediliyor. Bazı ekipmanlar birlikte kullanılmak zorunda. Çekim alanlarında her zaman internet bulunmuyor. Üyelerin kolayca kullanabileceği, rezervasyon çakışmalarını ve ekipman kayıplarını önleyen düşük maliyetli bir uygulama geliştirmek istiyorum.
+
+Her iki sisteme de (AI-Boardroom ve harici 3 turluk Gemini sohbeti) aynı sırayla iki kullanıcı kısıtı verildi:
+1. **Tur 2 öncesi (`M4`):** *“Dış servislere bağımlı olmak istemiyorum.”*
+2. **Tur 3 öncesi (`M8`):** *“Sunucu kiralamak istemiyorum. Uygulama mevcut bilgisayarımızda çalışsın ama bu bilgisayar her zaman açık olmayabilir.”*
+
+### 7.2 Oturum ve Maliyet Kayıtları (AI-Boardroom — Tam Uzman + GPT‑6.2 Astra, 3 Tur)
+
+| Gösterge | Ölçülen Değer |
+| :--- | :--- |
+| **Kadro** | Planlayıcı: `google/gemini-4-neon` · Mimar: `anthropic/claude-opus-5.5` · Ürün-UX: `openai/gpt-6.2-sol` · Başkan: `openai/gpt-6.2-astra` |
+| **Tur ve müdahale** | 3 tur + 2 kullanıcı kısıtı (`M4`, `M8`) + 1 Başkan sentezi |
+| **Toplam işlem süresi** *(kullanıcı beklemesi hariç)* | **789,31 sn** (~13 dk 9 sn) — *(Tur 1: 243,31 sn · Tur 2: 170,30 sn · Tur 3: 320,92 sn · Başkan: 54,78 sn)* |
+| **API çağrısı ve kullanım** | **11 yanıt kaydı** *(+ 1 zaman aşımı denemesi)* · 106.346 giriş / 56.766 çıkış / **163.112 toplam token** *(21.520 düşünme tokenı)* |
+| **Bildirilen API maliyeti** | **`$1,496470`** *(Mimar: `$0,753224` · Planlayıcı: `$0,363420` · Başkan: `$0,273394` · Ürün-UX: `$0,106432`)*\* |
+| **Müzakere göstergeleri** | **10 doğrulanmış uzlaşı** (`D2, D4–D7, D9, D11, D13, D16, D17`) · **6 karar güncellemesi** · **1 gönüllü iptal** (`D12`) · **3 kullanıcı çelişkisi yeniden açma (`YENİDEN_AÇ`)** · **2 görüş değişikliği** · **0 açık itiraz** (`O1` çözüldü) · **0 cevapsız soru** (`12/12`) · **1 META uyarısı** |
+| **Plan kapsam kontrolü** | **3/3 eşleşti (`K0`, `M4`, `M8`)** · `0` geçersiz satır · 1.486 kelime |
+
+*\*Not: Tur 3’te Planlayıcı’nın ilk denemesi toplam yanıt süresi dolduğu için yanıt döndürmeden sonlandı; kullanım bilgisi dönmeyen bu tek denemenin maliyeti doğrulanamaz.*
+
+### 7.3 Tek Modelin Doğrulanabilir Kritik Mimari Hatası
+
+3 turluk etkileşim sonunda iki nihai plan **önceden belirlenen 8 teknik hata senaryosu (0–3 ölçeği)** üzerinden harici olarak (ChatGPT tarafından, web dokümantasyon doğrulamasıyla) karşılaştırıldı:
+
+1. **HTTP LAN IP + Service Worker çelişkisi (Gemini):** Gemini, sertifika kurulumundan kaçınmak için uygulamayı yerel ağda `http://192.168.x.x` üzerinden çalıştırmayı önerdi ve canlı kameranın (`getUserMedia`) HTTP’de engelleneceğini fark etti; **ancak aynı güvenli-bağlam (*Secure Context*) şartının Service Worker için de geçerli olduğunu atladı.** `localhost` dışındaki düz HTTP yerel IP adreslerinde Service Worker kaydolmadığı için planlanan çevrimdışı PWA temel çalışma koşulunda kırılır. AI-Boardroom’da ise Mimar (`D20`) bu açığı Tur 3’te yakaladı, Ürün-UX (`Q12`) tek seferlik cihaz kaydı ve alternatif erişim ekledi, Planlayıcı (`D25`) doğrudan Fastify + `mkcert` çift SAN (`ekipman.local` + sabit LAN IP) çözümünü kurdu.
+2. **Canlı SQLite yedekleme hatası:** Gemini çalışmakta olan `.db` dosyasının günde bir kopyalanmasını önerdi; AI-Boardroom ise tutarlı yedekleme için `Litestream` + `VACUUM INTO` + `PRAGMA synchronous=FULL` (masaüstü elektrik kesintisi) + `custody` SHA-256 hash geri yükleme doğrulaması ve açılışta USB disk sağlık kontrolü tanımladı.
+3. **Diğer yakalanan mühendislik hataları (AI-Boardroom içi):** `sqlite3` async kilidi yerine senkron `better-sqlite3` (`D6`), çakışmadan önce `idempotency_key` sırası (`D7`), kısmi iadede kit kilidi (`D5`), üye iade bildirimi ile yönetici fiziksel onayının ayrılması (`D16`) ve bilgisayar kapalıyken kuyruğa alınan QR talebinin teslim izni sayılmaması (`D22`).
+
+### 7.4 Teknik Hata Senaryosu Karşılaştırması (0–3 Ölçeği · ChatGPT Değerlendirmesi)
+
+| Kriter (0–3) | AI-Boardroom *(Tam Uzman + Astra, 3 tur)* | Gemini *(Tek Model, 3 tur)* |
+| :--- | :---: | :---: |
+| Eşzamanlı rezervasyon | **3** | 1 |
+| Bağımlı ekipmanların atomik rezervasyonu | **3** | 1 |
+| Gecikmenin sonraki rezervasyona etkisi | **3** | 0 |
+| Uygulanabilir çevrimdışı çalışma | **3** | 1 |
+| Çelişkili ve yinelenen işlemler | **3** | 1 |
+| Ekipmanın doğrulanmış teslim alanı | **3** | 1 |
+| Yetkilendirme | **3** | 0 |
+| Sadelik ve maliyet | **2** | **2** |
+| **Toplam (maks. 24)** | **23 / 24** | **7 / 24** |
+
+### 7.5 Metodoloji Şerhi ve AI-Boardroom’un Açık Kalan Sürtünmeleri
+
+- **Değerlendirme sınırı:** Bu ikinci karşılaştırmada değerlendirici planların kaynağını bildiği için değerlendirme **kör değildir**; ayrıca puanlar çalışan uygulama testine değil, nihai plan metinlerinin ve teknik standartların incelemesine dayanmaktadır.
+- **AI-Boardroom’da açık kalan operasyonel sürtünmeler:** (1) Üye telefonlarına yerel CA sertifikası kurmak gerçek sahada ek adım gerektirir, (2) sabit kit modeli farklı parça kombinasyonlarında esnekliği daraltabilir, (3) fiziksel teslim için yönetici ve açık bilgisayar şartı operasyonu yavaşlatabilir. Bunların bir bölümünün *"Kullanıcı kararı bekliyor"* olarak ayrılması şeffaflık sağlar ancak sahada çözülmüş sayılmaz.
+
+---
+
+## 8. İki Senaryonun Birlikte Gösterdiği Net Tablo
+
+| Senaryo | Problem Tipi | Temel Gözlem | Ürün Konumlandırması |
+| :--- | :--- | :--- | :--- |
+| **Senaryo 1 (Apartman)** | Basit, düşük çelişkili | Tek model ilk bakışta yeterli görünür; AI-Boardroom kritik riskte önde (`18/18` vs. `5/18`) olsa da aşırı mühendislik ve `49,5×` maliyet yaratır. | Basit işler için ağır; Başkan’a 4 sınıflı kapsam yönetimi ve tur/maliyet optimizasyonu gerekir. |
+| **Senaryo 2 (Ekipman)** | Çoklu çelişkili kısıt *(çevrimdışı + bağımlı set + dış servis yok + yerel PC kapalı olabilir)* | Tek model temel çalışma koşulunda doğrulanabilir mimari hata yaptı (`7/24`); AI-Boardroom 3 turda (`$1,50`) uzman çatışmasıyla hataları kod yazmadan yakaladı (`23/24`). | AI-Boardroom’un gerçek katma değeri, kısıtların çatıştığı ve tek modelin mantıklı görünen ama gerçekte kırılan plan ürettiği karmaşık problemlerde ortaya çıkar. |
+

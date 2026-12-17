@@ -98,7 +98,7 @@ Aynı konu, aynı 5 tur ve aynı 4 insan müdahalesiyle çalıştırılmış iki
 | [ORNEK_RAPOR_GIRIS.md](ORNEK_RAPOR_GIRIS.md) | Giriş/standart kadro (`Flash Lite` · `Haiku 4.5` · `GPT‑5.4 mini` → **`GPT‑5.4 mini`**) | Sade MVP planı; 40 takip uyarısı, 9/14 plan kontrol eşleşmesi |
 | [ORNEK_RAPOR_UZMAN_BASKAN.md](ORNEK_RAPOR_UZMAN_BASKAN.md) | **Ekonomik · Uzman Başkan** (`Flash Lite` · `Haiku 5.5` · `GPT‑5.4 mini` → **`GPT‑6.2 Sol`**) | Üretim düzeyinde ayrıntılı plan; 28 takip uyarısı, 2 karar güncellemesi, 5 görüş değişikliği ve **15/15 sıfır uyarılı plan kontrolü** *(tekrarsız normal 5 tur maliyeti ~`$0,15`)* |
 | [ORNEK_PLAN_ANLAMA_TESTI.md](ORNEK_PLAN_ANLAMA_TESTI.md) | Üretim öncesi devir testi (`meta/muse-ember-1.1:free` — `$0`) | Uzman Başkan planının yalnızca **Uygulama Görevi** bölümüyle harici bir ücretsiz modele devredildiğinde kapsam dışı ihlali olmadan birebir dizin ağacı ve onay listesi çıkardığını doğrular |
-| [KARSILASTIRMALI_TEST_RAPORU.md](KARSILASTIRMALI_TEST_RAPORU.md) | Tek model vs. AI-Boardroom karşılaştırmalı testleri (`Giriş` & `Tam Uzman + GPT‑6.2 Astra`) | İki gerçek karşılaştırmalı oturumun kör değerlendirme yanılgısını, 16 senaryoluk kanıta dayalı 0–3 matrisini, maliyet/süre ödünleşimini ve planlanan kontrollü deney serisini belgeler |
+| [KARSILASTIRMALI_TEST_RAPORU.md](KARSILASTIRMALI_TEST_RAPORU.md) | İki senaryolu karşılaştırmalı testler (`Apartman` + `Ekipman Rezervasyonu` · `Giriş` & `Tam Uzman + GPT‑6.2 Astra`) | Basit problemdeki kör değerlendirme yanılgısı ve aşırı mühendislik ödünleşimini; çelişkili kısıtlı zor problemde ise tek modelin doğrulanabilir mimari hatasına karşılık AI-Boardroom farkını (`23/24` vs. `7/24`) belgeler |
 
 ## Modeller ve kullanım
 
