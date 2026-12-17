@@ -248,10 +248,21 @@ class ActivityPanel(QFrame):
         elif kind == "retry":
             self.had_warning = True
             self.title.setText("Aynı model yeniden denenecek")
-            self.detail.setText(f"{model} için kota beklemesi uygulanıyor; henüz başka modele geçilmedi.")
+            reason = event.get("reason")
+            if reason == "output_limit" and event.get("output_token_limit"):
+                limit = f"{int(event['output_token_limit']):,}".replace(",", ".")
+                self.detail.setText(f"{model} yanıt tavanında kesildi; {limit} token tavanıyla yeniden deneniyor.")
+                text = f"Yeniden denenecek: {model} • yeni tavan {limit} token"
+            elif reason in ("response_timeout", "temporary") and event.get("timeout_seconds"):
+                timeout = event["timeout_seconds"]
+                cause = "yanıt süresi doldu" if reason == "response_timeout" else "geçici servis hatası verdi"
+                self.detail.setText(f"{model} {cause}; {timeout:g} sn süreyle yeniden deneniyor.")
+                text = f"Yeniden denenecek: {model} • yeni süre {timeout:g} sn"
+            else:
+                self.detail.setText(f"{model} için kota beklemesi uygulanıyor; henüz başka modele geçilmedi.")
+                text = f"Yeniden denenecek: {model} • bekleme {event.get('seconds', 0):g} sn"
             self.tone("warning")
             self.set_wait(event.get("seconds", 0))
-            text = f"Yeniden denenecek: {model} • bekleme {event.get('seconds', 0):g} sn"
             self.log(text)
             self.notification.emit(text, "warning")
         elif kind == "wait":

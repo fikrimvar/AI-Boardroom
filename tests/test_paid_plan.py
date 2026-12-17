@@ -245,22 +245,27 @@ class PaidPlanTests(unittest.TestCase):
                         self.assertIn(rule, prompt)
                 self.assertIn(task, worker.summary_text)
 
-    def test_truncated_summary_preserves_usage_without_automatic_retry(self):
+    def test_truncated_summary_auto_retries_once_with_doubled_limit_and_preserves_usage(self):
         self.cfg["routing"].update(paid_enabled=True, max_retries=2, automatic_fallback=True)
 
         def truncated(**request):
             self.calls.append(request)
-            return {"text": "Eksik plan", "finish_reason": "length", "completion_tokens": 1600}
+            return {"text": "Eksik plan", "finish_reason": "length",
+                    "completion_tokens": request["max_output_tokens"]}
 
         worker = self.worker(request_runner=truncated, discussion_options={"detail": "short"})
         worker.completed_rounds = self.cfg["rounds"]
         with self.assertRaisesRegex(SummaryFailed, "token sınırında"):
             worker.synthesize()
-        self.assertEqual(len(self.calls), 1)
-        self.assertEqual(worker.api_errors[0]["reason"], "output_limit")
-        self.assertEqual(worker.api_calls[0]["completion_tokens"], 1600)
+        self.assertEqual([call["max_output_tokens"] for call in self.calls], [1600, 8000])
+        self.assertEqual([call["model"] for call in self.calls], [self.cfg["summary_model"]] * 2)
+        self.assertEqual([err["reason"] for err in worker.api_errors], ["output_limit", "output_limit"])
+        self.assertEqual([call["completion_tokens"] for call in worker.api_calls], [1600, 8000])
+        retries = [e for e in worker.routing_events if e["event"] == "retry"]
+        self.assertEqual(len(retries), 1)
+        self.assertEqual((retries[0]["reason"], retries[0]["output_token_limit"]), ("output_limit", 8000))
 
-    def test_detailed_summary_manual_retry_grows_from_last_cutoff(self):
+    def test_detailed_summary_manual_retry_grows_from_last_cutoff_and_stops_at_ceiling(self):
         self.cfg["routing"]["paid_enabled"] = True
 
         def answer(**request):
@@ -271,15 +276,23 @@ class PaidPlanTests(unittest.TestCase):
 
         worker = self.worker(request_runner=answer, discussion_options={"scale": "organization"})
         worker.completed_rounds = self.cfg["rounds"]
-        for attempt in range(1, 4):
-            with self.assertRaises(SummaryFailed):
-                worker.synthesize()
-            self.assertEqual(len(self.calls), attempt)
+        with self.assertRaises(SummaryFailed):
+            worker.synthesize()
+        self.assertEqual(len(self.calls), 2)
         worker.synthesize()
         self.assertEqual([call["max_output_tokens"] for call in self.calls], [10000, 20000, 40000, 64000])
         self.assertEqual([call["output_token_limit"] for call in worker.api_calls], [10000, 20000, 40000, 64000])
         self.assertIn("gerekli sayıda adım ve alt adım", self.calls[0]["prompt"])
         self.assertNotIn("en fazla 8 öncelikli adım", self.calls[0]["prompt"])
+
+        # Already at 64.000 ceiling: do not waste a duplicate call at the exact same limit.
+        self.calls.clear()
+        capped = self.worker(request_runner=lambda **req: (self.calls.append(req) or {"text": "Kesik", "finish_reason": "length"}),
+                             discussion_options={"detail": "detailed", "output_limit": 64000})
+        capped.completed_rounds = self.cfg["rounds"]
+        with self.assertRaises(SummaryFailed):
+            capped.synthesize()
+        self.assertEqual([call["max_output_tokens"] for call in self.calls], [64000])
 
     def test_explicit_detail_can_expand_an_individual_project(self):
         self.cfg["routing"]["paid_enabled"] = True
@@ -555,12 +568,15 @@ class PaidPlanTests(unittest.TestCase):
         self.assertIn("yinelenen soru yanıtı (Q1)", saved["meta_warnings"][0])
         self.assertIn("yanıt eşleştirilemedi (Q99)", saved["meta_warnings"][1])
 
-    def test_first_round_truncation_can_retry_only_the_missing_role(self):
+    def test_first_round_truncation_auto_recovers_once_and_pauses_only_on_repeated_cutoff(self):
         self.cfg["rounds"] = 1
         self.cfg["routing"]["paid_enabled"] = True
+        planner, critic = self.cfg["personas"]
+
+        # Single cutoff recovers automatically on the same model without pausing the round.
         pauses = []
 
-        def answer(**request):
+        def single_cutoff(**request):
             self.calls.append(request)
             if len(self.calls) == 2:
                 return {"text": "Kesilmiş yanıt", "finish_reason": "length",
@@ -569,8 +585,35 @@ class PaidPlanTests(unittest.TestCase):
                 return {"text": "Kısa uygulama planı."}
             return {"text": "Kısa görüş.\n---META---\nGÖRÜŞ: İlk sürüm | Kartlar | Basit"}
 
-        worker = self.worker(request_runner=answer, require_plan_approval=True, discussion_options={"scale": "individual"})
-        planner, critic = self.cfg["personas"]
+        worker = self.worker(request_runner=single_cutoff, require_plan_approval=True,
+                             discussion_options={"scale": "individual"})
+        worker.round_paused.connect(lambda _r: (pauses.append((worker.session_status, len(self.calls))),
+                                                worker.request_plan() or worker.stop()))
+        worker.run()
+        self.assertEqual(worker.session_status, "completed", worker.last_error)
+        self.assertEqual(pauses, [("awaiting_plan", 3)])
+        self.assertEqual([call["model"] for call in self.calls],
+                         [planner["model"], critic["model"], critic["model"], self.cfg["summary_model"]])
+        self.assertEqual([call["max_output_tokens"] for call in self.calls], [1200, 1800, 8000, 1600])
+        self.assertEqual(worker.api_calls[1]["reasoning_tokens"], 1350)
+        self.assertEqual(worker.round_failures, [])
+        self.assertNotIn("Kesilmiş yanıt", worker.summary_text)
+
+        # Two consecutive cutoffs pause as round_incomplete; manual resume retries only the missing role.
+        self.calls.clear()
+        pauses.clear()
+
+        def repeated_cutoff(**request):
+            self.calls.append(request)
+            if len(self.calls) in (2, 3):
+                return {"text": "Kesilmiş yanıt", "finish_reason": "length",
+                        "completion_tokens": request["max_output_tokens"], "reasoning_tokens": 1350}
+            if request["system_prompt"] is None:
+                return {"text": "Kısa uygulama planı."}
+            return {"text": "Kısa görüş.\n---META---\nGÖRÜŞ: İlk sürüm | Kartlar | Basit"}
+
+        worker = self.worker(request_runner=repeated_cutoff, require_plan_approval=True,
+                             discussion_options={"scale": "individual"})
 
         def review(_round):
             pauses.append((worker.session_status, len(self.calls), len(worker.transcript),
@@ -583,16 +626,62 @@ class PaidPlanTests(unittest.TestCase):
         worker.round_paused.connect(review)
         worker.run()
         self.assertEqual(worker.session_status, "completed", worker.last_error)
-        self.assertEqual(pauses, [("round_incomplete", 2, 1, [critic["name"]], []),
-                                  ("awaiting_plan", 3, 2, [], [])])
+        self.assertEqual(pauses, [("round_incomplete", 3, 1, [critic["name"]], []),
+                                  ("awaiting_plan", 4, 2, [], [])])
         self.assertEqual([call["model"] for call in self.calls],
-                         [planner["model"], critic["model"], critic["model"], self.cfg["summary_model"]])
-        self.assertEqual([call["max_output_tokens"] for call in self.calls], [1200, 1800, 8000, 1600])
-        self.assertEqual(worker.api_calls[1]["reasoning_tokens"], 1350)
-        self.assertEqual(worker.api_calls[1]["finish_reason"], "length")
+                         [planner["model"], critic["model"], critic["model"], critic["model"], self.cfg["summary_model"]])
+        self.assertEqual([call["max_output_tokens"] for call in self.calls], [1200, 1800, 8000, 16000, 1600])
         self.assertEqual(worker.round_failures[0]["recovered_by"], worker.transcript[1]["message_id"])
         self.assertEqual(worker.role_models[critic["name"]]["actual_model"], critic["model"])
         self.assertNotIn("Kesilmiş yanıt", worker.summary_text)
+
+    def test_paid_plan_timeout_and_temporary_errors_auto_retry_once_with_extended_deadline(self):
+        from ai_boardroom.api_transport import RemoteCallError, ResponseDeadlineExceeded
+
+        self.cfg["rounds"] = 1
+        self.cfg["routing"]["paid_enabled"] = True
+        self.cfg["personas"][0]["model"] = "google/gemini-4-neon"
+
+        # 1) response_timeout extends 120 -> 180s on same model and succeeds on 2nd attempt.
+        def timeout_once(**request):
+            self.calls.append(request)
+            if len(self.calls) == 1:
+                raise ResponseDeadlineExceeded("Modelin toplam yanıt süresi doldu")
+            return {"text": "Görüş.\n---META---\nGÖRÜŞ: Test | Tamam | Gerekçe", "finish_reason": "stop"}
+
+        worker = self.worker(request_runner=timeout_once, discussion_options={"detail": "balanced"})
+        worker.call_llm(self.cfg["personas"][0], [], 1)
+        self.assertEqual([(c["model"], c["timeout_seconds"]) for c in self.calls],
+                         [("google/gemini-4-neon", 120), ("google/gemini-4-neon", 180)])
+        retry_events = [e for e in worker.routing_events if e["event"] == "retry"]
+        self.assertEqual(len(retry_events), 1)
+        self.assertEqual((retry_events[0]["reason"], retry_events[0]["timeout_seconds"]), ("response_timeout", 180))
+
+        # 2) temporary (5xx) extends 120 -> 180s on same model and succeeds on 2nd attempt.
+        self.calls.clear()
+
+        def temp_once(**request):
+            self.calls.append(request)
+            if len(self.calls) == 1:
+                raise RemoteCallError({"kind": "temporary", "http_status": 503, "type": "InternalServerError"})
+            return {"text": "Görüş.\n---META---\nGÖRÜŞ: Test | Tamam | Gerekçe", "finish_reason": "stop"}
+
+        worker = self.worker(request_runner=temp_once, discussion_options={"detail": "balanced"})
+        worker.call_llm(self.cfg["personas"][0], [], 1)
+        self.assertEqual([(c["model"], c["timeout_seconds"]) for c in self.calls],
+                         [("google/gemini-4-neon", 120), ("google/gemini-4-neon", 180)])
+
+        # 3) configuration (401/402/403) NEVER auto-retries.
+        self.calls.clear()
+
+        def auth_fail(**request):
+            self.calls.append(request)
+            raise RemoteCallError({"kind": "configuration", "http_status": 402, "type": "PaymentRequired"})
+
+        worker = self.worker(request_runner=auth_fail, discussion_options={"detail": "balanced"})
+        with self.assertRaises(Exception):
+            worker.call_llm(self.cfg["personas"][0], [], 1)
+        self.assertEqual(len(self.calls), 1)
 
     def test_reopened_round_retries_only_missing_role_and_recovers_tracked_reply(self):
         self.cfg["routing"]["paid_enabled"] = True

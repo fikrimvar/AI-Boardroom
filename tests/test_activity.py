@@ -155,3 +155,11 @@ class ActivityTests(unittest.TestCase):
         self.now[0] += 61
         self.panel.tick()
         self.assertEqual(self.panel.timer_label.text(), "Süre doldu. İstek kapatılıyor.")
+
+    def test_smart_retry_alerts_describe_output_limit_and_timeout_extensions(self):
+        self.event("retry", reason="output_limit", output_token_limit=16000, seconds=0)
+        self.assertIn("16.000", self.panel.detail.text())
+        self.assertNotIn("kota beklemesi", self.panel.detail.text())
+        self.event("retry", reason="response_timeout", timeout_seconds=180, seconds=0)
+        self.assertIn("180 sn", self.panel.detail.text())
+        self.assertIn("yanıt süresi doldu", self.panel.detail.text())

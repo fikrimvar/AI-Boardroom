@@ -185,6 +185,7 @@ class DiscussionWorker(QThread):
         self._last_response_info = {}
         self._request_context = {}
         self._active_route = {}
+        self._timeout_bonus_seconds = 0
         self._model_cooldowns = {}
         self._failed_role_routes = {}
         self.role_models = {}
@@ -1209,15 +1210,17 @@ class DiscussionWorker(QThread):
             old_limit = previous["output_token_limit"]
             return (old_limit, next_limit) if next_limit and next_limit > old_limit else None
 
-    def _response_timeout(self, output_limit):
+    def _response_timeout(self, output_limit, *, extra_seconds=0):
         timeout = max(30, min(60, float(self.routing_config.get("response_timeout_seconds", 60))))
         if output_limit and output_limit > 5000:
-            return max(timeout, min(600, (output_limit + 3999) // 4000 * 60))
+            timeout = max(timeout, min(600, (output_limit + 3999) // 4000 * 60))
+        if extra_seconds > 0:
+            return min(600, timeout + float(extra_seconds))
         return timeout
 
     def _raw_call(self, prov, model, prompt, key, system_prompt=None):
         limit = self._output_token_limit(prov, model)
-        timeout = self._response_timeout(limit)
+        timeout = self._response_timeout(limit, extra_seconds=self._timeout_bonus_seconds)
         options = {}
         if limit is not None:
             options["max_output_tokens"] = limit
@@ -1279,10 +1282,14 @@ class DiscussionWorker(QThread):
         cfg = self.routing_config
         interval = max(4, float(cfg["free_interval_seconds"])) if cfg["mode"] == "free" else max(0, float(cfg["paid_interval_seconds"]))
         pace_key = self.pacer.key(prov, key)
-        retries = max(0, min(MAX_RETRIES, int(cfg["max_retries"])))
-        if (not allow_retry or cfg.get("paid_plan_only")
-                or (cfg["mode"] == "free" and not cfg.get("free_retry_same_model", False))):
+        paid_plan_recovery = bool(allow_retry and cfg.get("paid_plan_only") and cfg.get("paid_plan_auto_retry", True))
+        retries = 1 if paid_plan_recovery else max(0, min(MAX_RETRIES, int(cfg["max_retries"])))
+        if not paid_plan_recovery and (
+            not allow_retry or cfg.get("paid_plan_only")
+            or (cfg["mode"] == "free" and not cfg.get("free_retry_same_model", False))
+        ):
             retries = 0
+        timeout_bonus = 0
         for attempt in range(retries + 1):
             self._active_route.update(provider=prov, model=model, attempt=attempt + 1, attempt_limit=retries + 1)
             self._check_stop()
@@ -1296,9 +1303,11 @@ class DiscussionWorker(QThread):
                 self._request_sequence += 1
                 self._current_request_id = f"request-{self._request_sequence}"
                 self._network_active = True
+                self._timeout_bonus_seconds = timeout_bonus
                 output_limit = self._output_token_limit(prov, model)
                 self._active_route.update(request_id=self._current_request_id,
-                    timeout_seconds=self._response_timeout(output_limit), output_token_limit=output_limit)
+                    timeout_seconds=self._response_timeout(output_limit, extra_seconds=timeout_bonus),
+                    output_token_limit=output_limit)
             try:
                 self._route_event("attempt", provider=prov, model=model, attempt=attempt + 1)
                 text = self._raw_call(prov, model, prompt, key, system_prompt=system_prompt)
@@ -1343,7 +1352,33 @@ class DiscussionWorker(QThread):
                     raise DailyQuotaExhausted("Ortak günlük kota dolu; ücretsiz model havuzunda tekrar çağrı yapılmadı.") from None
                 if kind == "account_rate_limit":
                     self.pacer.cooldown(pace_key, max(retry_after, float(cfg["backoff_seconds"])))
-                if kind in ("rate_limit", "upstream_rate_limit", "account_rate_limit", "temporary") and attempt < retries:
+                if paid_plan_recovery and attempt < retries:
+                    if kind == "output_limit":
+                        next_limit = self._output_token_limit(prov, model)
+                        if next_limit and output_limit and next_limit > output_limit:
+                            self._route_event("retry", provider=prov, model=model, reason=kind, seconds=0,
+                                              output_token_limit=next_limit)
+                            self.status.emit(
+                                f"{model}: yanıt {output_limit:,} token tavanında kesildi; "
+                                f"{next_limit:,} tavanla yeniden deneniyor...".replace(",", ".")
+                            )
+                            continue
+                    elif kind in ("response_timeout", "temporary"):
+                        timeout_bonus = 60
+                        next_timeout = self._response_timeout(output_limit, extra_seconds=timeout_bonus)
+                        delay = (0.0 if kind == "response_timeout" else
+                                 max(retry_after, min(5.0, float(cfg.get("paid_interval_seconds", 3)))))
+                        if delay <= 120:
+                            self._route_event("retry", provider=prov, model=model, reason=kind, seconds=delay,
+                                              timeout_seconds=next_timeout)
+                            if delay > 0:
+                                self._routing_wait(delay, "Geçici servis hatası sonrası yeniden deneme")
+                            else:
+                                self.status.emit(
+                                    f"{model}: yanıt süresi doldu; {next_timeout:.0f} sn süreyle yeniden deneniyor..."
+                                )
+                            continue
+                if not paid_plan_recovery and kind in ("rate_limit", "upstream_rate_limit", "account_rate_limit", "temporary") and attempt < retries:
                     delay = max(retry_after, float(cfg["backoff_seconds"]) * (2 ** attempt))
                     if delay <= 120:
                         self._route_event("retry", provider=prov, model=model, seconds=delay)
@@ -1355,6 +1390,7 @@ class DiscussionWorker(QThread):
             finally:
                 with self._lock:
                     self._network_active = False
+                    self._timeout_bonus_seconds = 0
 
     def _request_with_fallback(self, provider, model, prompt, system_prompt=None, purpose="discussion", role_name=None,
                                handoff=False):
