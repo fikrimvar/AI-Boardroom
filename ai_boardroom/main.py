@@ -4,16 +4,14 @@ import html
 from copy import deepcopy
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QUrl, QTimer, QMarginsF, QIODevice, QSaveFile
-from PyQt6.QtGui import (QDesktopServices, QColor, QFont, QIcon, QTextCharFormat, QTextCursor, QTextDocument,
-                         QPageSize, QPageLayout, QPdfWriter)
-from PyQt6.QtPrintSupport import QPrinter, QPrintPreviewDialog
+from PyQt6.QtCore import Qt, QUrl, QTimer
+from PyQt6.QtGui import QDesktopServices, QIcon, QTextCursor
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QLineEdit, QTextEdit, QTextBrowser, QPushButton, QComboBox, QScrollArea,
     QGroupBox, QFormLayout, QSpinBox, QMessageBox, QTabWidget,
-    QListWidget, QListWidgetItem, QFileDialog, QAbstractItemView, QFrame, QCompleter, QCheckBox, QDialog, QSizePolicy,
-    QDialogButtonBox, QInputDialog, QStackedWidget, QGridLayout, QTabBar, QMenu, QToolTip
+    QListWidget, QListWidgetItem, QFileDialog, QFrame, QCompleter, QCheckBox, QDialog, QSizePolicy,
+    QDialogButtonBox, QInputDialog, QStackedWidget, QGridLayout, QMenu
 )
 
 from .config import (load_config, save_config, SESSIONS_DIR, OPENROUTER_MODELS, active_api_keys,
@@ -21,16 +19,15 @@ from .config import (load_config, save_config, SESSIONS_DIR, OPENROUTER_MODELS, 
                      PAID_PLAN_MODELS, PAID_PLAN_MODERATOR, PAID_PLAN_PARTICIPANTS)
 from .plan_options import CODE_POLICIES, OUTPUT_LIMITS, PLAN_DETAILS, PROJECT_SCALES, normalize_plan_options
 from .ui.workers import DiscussionWorker, SummaryWorker
-from .session_log import (build_summary_report, build_tracking_html, load_session_report,
-                          build_api_html, extract_application_task,
-                          load_history_views, extract_plan_review)
-from .session_service import (available_handoff_options, create_discussion_engine, delete_sessions,
-                              find_recoverable_session, list_sessions, output_retry_increases,
-                              prepare_resumed_engine, render_session_export, validate_participants,
-                              validate_project, validate_session_routes, validate_summary_retry)
-from .readable_report import (build_readable_html, build_readable_markdown,
-                              load_session_state, write_readable_html)
+from .session_log import (build_summary_report, build_tracking_html,
+                          build_api_html, extract_application_task, extract_plan_review)
+from .session_service import (available_handoff_options, create_discussion_engine,
+                              output_retry_increases, prepare_resumed_engine, render_session_export,
+                              validate_participants, validate_project, validate_session_routes,
+                              validate_summary_retry)
+from .readable_report import load_session_state
 from .routing import DEFAULT_ROUTING
+from .ui.history_ui import HistoryPanel, open_readable_html_report, save_readable_report
 from .ui.model_ui import ModelLibrary, ModelPicker
 from .ui.activity_ui import ActivityPanel
 from .ui.account_ui import AccountPanel
@@ -673,98 +670,31 @@ class MainWindow(QMainWindow):
                 self.on_stop()
 
     def setup_history_tab(self):
-        tab = QWidget()
-        layout = QHBoxLayout(tab)
-        layout.setContentsMargins(8, 8, 8, 8)
-
-        left_widget = QWidget()
-        left_layout = QVBoxLayout(left_widget)
-        left_layout.setContentsMargins(0, 0, 0, 0)
-        self.history_list = QListWidget()
-        self.history_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.history_list.setAccessibleName("Kaydedilmiş oturumlar")
-        self.history_list.setTextElideMode(Qt.TextElideMode.ElideRight)
-        self.history_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.history_list.currentItemChanged.connect(self.on_history_select)
-        left_layout.addWidget(QLabel("Birden fazla seçim yapabilirsiniz (Ctrl/Shift):"))
-        left_layout.addWidget(self.history_list)
-        self.resume_history_btn = QPushButton("Eksik Turdan Devam Et")
-        self.resume_history_btn.setToolTip("Kaydı açar. Model isteği, yeniden deneme veya model devri seçtiğinizde başlar.")
-        self.resume_history_btn.setEnabled(False)
-        self.resume_history_btn.clicked.connect(self.on_resume_history)
-        left_layout.addWidget(self.resume_history_btn)
-        self.delete_history_btn = QPushButton("Seçili Kayıtları Sil")
-        self.delete_history_btn.setToolTip("Seçilen oturum kayıtlarını silmek için onay ister.")
-        self.delete_history_btn.clicked.connect(self.on_delete_history)
-        left_layout.addWidget(self.delete_history_btn)
-        folder_label = QLabel(f"Kayıt klasörü: {SESSIONS_DIR}")
-        folder_label.setWordWrap(True)
-        folder_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        left_layout.addWidget(folder_label)
-        open_folder_btn = QPushButton("Seçili Kaydın Klasörünü Aç")
-        open_folder_btn.setToolTip("Rapor ve konuşma dosyalarının bulunduğu oturum klasörünü açar.")
-        open_folder_btn.clicked.connect(self.on_open_session_folder)
-        left_layout.addWidget(open_folder_btn)
-
-        right_widget = QWidget()
-        right_layout = QVBoxLayout(right_widget)
-        right_layout.setContentsMargins(0, 0, 0, 0)
-        header = QHBoxLayout()
-        self.history_modes = QTabBar()
-        self.history_modes.setAccessibleName("Geçmiş kayıt görünümü")
-        self.history_modes.setDrawBase(False)
-        self.history_modes.setExpanding(False)
-        for label in ("Özet ve Plan", "Tartışma", "Teknik Kayıtlar"):
-            self.history_modes.addTab(label)
-        self.history_modes.currentChanged.connect(self.show_history_view)
-        header.addWidget(self.history_modes, 1)
-        history_help_btn = QPushButton("?")
-        history_help_btn.setAccessibleName("Rapor Terimleri")
-        history_help_btn.setToolTip("Rapordaki kimlikleri, uzlaşıyı ve takip uyarılarını açıklar.")
-        history_help_btn.clicked.connect(self.show_history_terms)
-        header.addWidget(history_help_btn)
-        self.print_history_btn = QPushButton("Yazdır / PDF")
-        self.print_history_btn.setToolTip("Seçili görünümün baskı önizlemesini açın veya PDF olarak kaydedin.")
-        print_menu = QMenu(self.print_history_btn)
-        print_menu.addAction("Yazdır ve Önizle…", self.preview_history_print)
-        print_menu.addAction("PDF Olarak Kaydet…", self.on_save_history_pdf)
-        self.print_history_btn.setMenu(print_menu)
-        header.addWidget(self.print_history_btn)
-        right_layout.addLayout(header)
-
-        self.history_views = None
-        self.history_state = None
-        self.history_view = QTextBrowser()
-        self.history_view.setObjectName("readingView")
-        self.history_view.setAccessibleName("Geçmiş oturum raporu")
-        right_layout.addWidget(self.history_view)
-        actions = QHBoxLayout()
-        self.copy_history_task_btn = QPushButton("Uygulama Görevini Kopyala")
-        self.copy_history_task_btn.setToolTip("Yalnızca seçili oturumdaki uygulama görevinin metnini kopyalar.")
-        self.copy_history_task_btn.clicked.connect(self.copy_history_task)
-        actions.addWidget(self.copy_history_task_btn)
-        self.readable_history_btn = QPushButton("Okunabilir Rapor")
-        self.readable_history_btn.setAccessibleName("Geçmiş Okunabilir Rapor (İnsan Okuması)")
-        self.readable_history_btn.setToolTip("Seçili oturumu insan gözüne uygun okunabilir düzende (HTML veya sade Markdown) tarayıcıda açar ya da kaydeder.")
-        readable_history_menu = QMenu(self.readable_history_btn)
-        readable_history_menu.addAction("Tarayıcıda Aç (.html)", self.on_open_history_readable_html)
-        readable_history_menu.addAction("HTML Olarak Kaydet…", self.on_export_history_readable_html)
-        readable_history_menu.addAction("Okunabilir Özet Kaydet (.md)", self.on_export_history_readable_md)
-        self.readable_history_btn.setMenu(readable_history_menu)
-        actions.addWidget(self.readable_history_btn)
-        self.export_history_btn = QPushButton("Tam Kaydı Dışa Aktar (.md)")
-        self.export_history_btn.setToolTip("Tüm konuşma, müzakere ve API günlüklerini içeren tam teknik kaydı (yapay zekâ/ajan kullanımına uygun) Markdown dosyasına kaydeder.")
-        self.export_history_btn.clicked.connect(self.on_export_history_md)
-        actions.addWidget(self.export_history_btn)
-        actions.addStretch(1)
-        right_layout.addLayout(actions)
-        self.show_history_view()
-
-        layout.addWidget(left_widget, 1)
-        layout.addWidget(right_widget, 2)
-
-        index = self.tabs.addTab(tab, "Geçmiş Kayıtlar")
+        self.history_panel = HistoryPanel(
+            lambda: SESSIONS_DIR,
+            self._busy,
+            open_url_getter=lambda: QDesktopServices.openUrl,
+            parent=self,
+        )
+        self.history_panel.resume_requested.connect(self.resume_saved_session)
+        self.history_panel.recovery_candidate_changed.connect(self._on_recovery_candidate)
+        index = self.tabs.addTab(self.history_panel, "Geçmiş Kayıtlar")
         self.tabs.setTabToolTip(index, "Daha önce kaydedilen oturumları ve raporları açın.")
+
+    def _on_recovery_candidate(self, latest):
+        if latest:
+            self.startup_resume_source = latest["name"]
+            topic = latest["topic"]
+            state = latest["state"]
+            display_topic = topic[:96].rstrip() + ("…" if len(topic) > 96 else "")
+            self.recovery_label.setText(f"Yarım kalan oturum · {state['completed_rounds']}/{state['rounds']} tur tamamlandı\n{display_topic}")
+            self.recovery_banner.show()
+        else:
+            self.startup_resume_source = None
+            self.recovery_banner.hide()
+
+    def load_history_list(self, *, offer_recovery=False):
+        self.history_panel.load_history_list(offer_recovery=offer_recovery or self.recovery_banner.isVisible())
 
     def setup_settings_tab(self):
         tab = QWidget()
@@ -1298,156 +1228,10 @@ class MainWindow(QMainWindow):
             row.color = COLORS[i % len(COLORS)]
             row.name_label.setStyleSheet(f"color:{row.color}; font-weight:bold;")
 
-    def load_history_list(self, *, offer_recovery=False):
-        offer_recovery = offer_recovery or self.recovery_banner.isVisible()
-        self.history_list.clear()
-        self.history_views = None
-        self.show_history_view()
-        self.resume_history_btn.setEnabled(False)
-        sessions = list_sessions(SESSIONS_DIR)
-        if not sessions and not SESSIONS_DIR.exists():
-            self.recovery_banner.hide()
-            return
-        for entry in sessions:
-            topic = entry["topic"]
-            item = QListWidgetItem(f"{entry['heading']}\n{topic[:78]}{'…' if len(topic) > 78 else ''}")
-            item.setToolTip(topic)
-            item.setData(Qt.ItemDataRole.UserRole, entry["name"])
-            self.history_list.addItem(item)
-        if offer_recovery:
-            latest = find_recoverable_session(sessions)
-            if latest:
-                self.startup_resume_source = latest["name"]
-                topic = latest["topic"]
-                state = latest["state"]
-                display_topic = topic[:96].rstrip() + ("…" if len(topic) > 96 else "")
-                self.recovery_label.setText(f"Yarım kalan oturum · {state['completed_rounds']}/{state['rounds']} tur tamamlandı\n{display_topic}")
-                self.recovery_banner.show()
-            else:
-                self.startup_resume_source = None
-                self.recovery_banner.hide()
-
     def dismiss_startup_recovery(self):
         self.recovery_banner.hide()
         self.tabs.setCurrentWidget(self.boardroom_tab)
         self.project_input.setFocus()
-
-    def on_history_select(self, current, previous):
-        self.resume_history_btn.setEnabled(False)
-        self.history_views = None
-        self.history_state = None
-        if not current:
-            self.show_history_view()
-            return
-        session_name = current.data(Qt.ItemDataRole.UserRole)
-        try:
-            self.history_views, state = load_history_views(SESSIONS_DIR / session_name)
-            self.history_state = state if isinstance(state, dict) and "status" in state else None
-            if self.history_modes.currentIndex() != 0:
-                self.history_modes.setCurrentIndex(0)
-            else:
-                self.show_history_view()
-            self.resume_history_btn.setEnabled(not self._busy() and DiscussionWorker.can_resume_round(state))
-        except Exception:
-            self.history_views = None
-            self.history_state = None
-            self.show_history_view()
-            self.history_view.setPlainText("Kayıt okunamadı. Dosyaları veya disk erişimini kontrol edin.")
-
-    def show_history_view(self):
-        views = self.history_views
-        self.history_modes.setEnabled(views is not None)
-        self.print_history_btn.setEnabled(views is not None)
-        self.export_history_btn.setEnabled(views is not None)
-        self.readable_history_btn.setEnabled(self.history_state is not None)
-        index = self.history_modes.currentIndex()
-        self.copy_history_task_btn.setVisible(bool(views and views.task and index == 0))
-        if views is None:
-            self.history_view.setPlainText("Sol listeden bir oturum seçin.")
-        elif index == 2:
-            self.history_view.setHtml(views.technical_html)
-        else:
-            self.history_view.setMarkdown(views.overview if index == 0 else views.discussion)
-        self.history_view.moveCursor(QTextCursor.MoveOperation.Start)
-        self.history_view.verticalScrollBar().setValue(0)
-
-    def copy_history_task(self):
-        if self.history_views and self.history_views.task:
-            QApplication.clipboard().setText(self.history_views.task)
-            button = self.copy_history_task_btn
-            QToolTip.showText(button.mapToGlobal(button.rect().center()), "Uygulama görevi panoya kopyalandı.", button)
-
-    def show_history_terms(self):
-        QMessageBox.information(
-            self, "Rapor Terimleri",
-            "Öneri (D) · Kurulun değerlendirdiği çözüm veya karar adayı.\n"
-            "Soru (Q) · Kullanıcının veya bir katılımcının yanıt bekleyen sorusu.\n"
-            "Mesaj (M) · Tartışmadaki bir konuşma kaydı.\n"
-            "Açık konu (I) · Açıklığa kavuşturulması gereken nokta.\n"
-            "İtiraz (O / U) · Katılımcının (O) veya kullanıcının (U) kayda geçen itirazı.\n"
-            "Ortak destek · Son tam kurul turunda tüm rollerin açık desteği kaydedilmiş ve açık itiraz kalmamış.\n"
-            "Takip kaydı (META) · Öneri, oy ve yanıtları birbirine bağlayan bilgiler. Takip uyarısı, bu bağlardan "
-            "birinin doğrulanamadığını gösterir. Oturumun tamamlanma durumu ayrı kaydedilir.",
-        )
-
-    def history_print_document(self):
-        document = self.history_view.document().clone()
-        document.setDefaultFont(QFont("Segoe UI", 10))
-        # The print page is white even when Windows uses a dark palette.
-        ink = QTextCharFormat()
-        ink.setForeground(QColor("#17232d"))
-        cursor = QTextCursor(document)
-        cursor.select(QTextCursor.SelectionType.Document)
-        cursor.mergeCharFormat(ink)
-        document.setMetaInformation(QTextDocument.MetaInformation.DocumentTitle,
-                                    self.history_modes.tabText(self.history_modes.currentIndex()))
-        return document
-
-    def history_print_layout(self):
-        orientation = (QPageLayout.Orientation.Landscape if self.history_modes.currentIndex() == 2
-                       else QPageLayout.Orientation.Portrait)
-        return QPageLayout(QPageSize(QPageSize.PageSizeId.A4), orientation,
-                           QMarginsF(15, 15, 15, 15), QPageLayout.Unit.Millimeter)
-
-    def preview_history_print(self):
-        if not self.history_views:
-            return
-        document = self.history_print_document()
-        printer = QPrinter(QPrinter.PrinterMode.ScreenResolution)
-        printer.setResolution(96)
-        printer.setPageLayout(self.history_print_layout())
-        printer.setDocName(document.metaInformation(QTextDocument.MetaInformation.DocumentTitle))
-        preview = QPrintPreviewDialog(printer, self)
-        preview.setWindowTitle("Baskı Önizleme · " + printer.docName())
-        preview.paintRequested.connect(document.print)
-        preview.exec()
-
-    def save_history_pdf(self, path):
-        destination = QSaveFile(path)
-        if not destination.open(QIODevice.OpenModeFlag.WriteOnly):
-            return False
-        document = self.history_print_document()
-        writer = QPdfWriter(destination)
-        writer.setResolution(96)
-        writer.setPageLayout(self.history_print_layout())
-        writer.setTitle(document.metaInformation(QTextDocument.MetaInformation.DocumentTitle))
-        document.print(writer)
-        del writer
-        return destination.commit()
-
-    def on_save_history_pdf(self):
-        if not self.history_views:
-            return
-        index = self.history_modes.currentIndex()
-        name = ("ozet_ve_plan", "tartisma", "teknik_kayitlar")[index]
-        path, _ = QFileDialog.getSaveFileName(self, "PDF Olarak Kaydet", f"{name}.pdf", "PDF Dosyası (*.pdf)")
-        if path and not self.save_history_pdf(path if path.lower().endswith(".pdf") else path + ".pdf"):
-            QMessageBox.warning(self, "PDF", "PDF kaydedilemedi. Dosya yolunu veya yazma iznini kontrol edin.")
-
-    def on_resume_history(self):
-        current = self.history_list.currentItem()
-        if current:
-            self.resume_saved_session(current.data(Qt.ItemDataRole.UserRole))
 
     def _show_validation_issue(self, issue):
         QMessageBox.warning(self, issue.title, issue.message)
@@ -1471,54 +1255,6 @@ class MainWindow(QMainWindow):
         self.project_input.setPlainText(worker.project)
         self.show_discussion_options(options)
         self.launch_discussion(worker)
-
-    def on_delete_history(self):
-        if self._busy():
-            return
-        selected_items = self.history_list.selectedItems()
-        if not selected_items:
-            QMessageBox.warning(self, "Uyarı", "Silmek için listeden kayıt seçmelisiniz.")
-            return
-        count = len(selected_items)
-        reply = QMessageBox.question(
-            self, "Kayıt Silme Onayı",
-            f"Seçili {count} kayıt tamamen silinecek. Emin misiniz?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No
-        )
-        if reply == QMessageBox.StandardButton.Yes:
-            delete_sessions(SESSIONS_DIR, [item.data(Qt.ItemDataRole.UserRole) for item in selected_items])
-            self.load_history_list()
-            self.history_view.clear()
-
-    def on_open_session_folder(self):
-        current = self.history_list.currentItem()
-        folder = SESSIONS_DIR / current.data(Qt.ItemDataRole.UserRole) if current else SESSIONS_DIR
-        if not folder.exists() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
-            QMessageBox.warning(self, "Kayıt klasörü", "Klasör açılamadı. Ekrandaki kayıt yolunu kullanabilirsiniz.")
-
-    def on_export_history_md(self):
-        current = self.history_list.currentItem()
-        if not current:
-            return
-        session_name = current.data(Qt.ItemDataRole.UserRole)
-        session_path = SESSIONS_DIR / session_name
-        try:
-            content, _ = load_session_report(session_path)
-        except Exception:
-            QMessageBox.warning(self, "Kayıt", "Oturum kaydı okunamadı.")
-            return
-        file_path, _ = QFileDialog.getSaveFileName(
-            self, "Geçmişi Kaydet",
-            f"{session_name}_tam_kayit.md",
-            "Markdown Dosyaları (*.md);;Tüm Dosyalar (*)"
-        )
-        if file_path:
-            try:
-                with open(file_path, "w", encoding="utf-8") as f:
-                    f.write(content)
-            except Exception:
-                pass
 
     def on_export_md(self):
         if not self.last_summary_md:
@@ -1545,70 +1281,17 @@ class MainWindow(QMainWindow):
             return snap
         return None
 
-    def _selected_history_session_and_state(self):
-        current = self.history_list.currentItem()
-        if not current:
-            return None, None
-        session_name = current.data(Qt.ItemDataRole.UserRole)
-        session_path = SESSIONS_DIR / session_name
-        state = load_session_state(session_path) or self.history_state
-        return session_path, state
-
-    def _open_readable_html_for(self, session_path, state):
-        if not state or not session_path:
-            QMessageBox.warning(self, "Okunabilir Rapor", "Bu kayıt için yapılandırılmış oturum verisi bulunamadı.")
-            return
-        try:
-            html_path = write_readable_html(session_path, state)
-        except Exception:
-            QMessageBox.warning(self, "Okunabilir Rapor", "HTML raporu oluşturulamadı. Disk erişimini kontrol edin.")
-            return
-        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(html_path))):
-            QMessageBox.warning(self, "Okunabilir Rapor", "Rapor tarayıcıda açılamadı; oturum klasöründen açabilirsiniz.")
-
-    def _save_readable_for(self, state, default_name, fmt):
-        if not state:
-            QMessageBox.warning(self, "Okunabilir Rapor", "Bu kayıt için yapılandırılmış oturum verisi bulunamadı.")
-            return
-        if fmt == "html":
-            title, ext_filter = "Okunabilir Raporu Kaydet (HTML)", "HTML Dosyaları (*.html);;Tüm Dosyalar (*)"
-            suggested = f"{default_name}_okunabilir.html"
-            content = build_readable_html(state)
-        else:
-            title, ext_filter = "Okunabilir Özeti Kaydet (Markdown)", "Markdown Dosyaları (*.md);;Tüm Dosyalar (*)"
-            suggested = f"{default_name}_okunabilir.md"
-            content = build_readable_markdown(state)
-        file_path, _ = QFileDialog.getSaveFileName(self, title, suggested, ext_filter)
-        if file_path:
-            try:
-                Path(file_path).write_text(content, encoding="utf-8")
-            except Exception:
-                QMessageBox.warning(self, "Okunabilir Rapor", "Dosya kaydedilemedi.")
-
     def on_open_readable_html(self):
-        self._open_readable_html_for(getattr(self, "session_dir", None), self._current_readable_state())
+        open_readable_html_report(self, getattr(self, "session_dir", None), self._current_readable_state(),
+                                  open_url=QDesktopServices.openUrl)
 
     def on_export_readable_html(self):
         name = self.session_dir.name if getattr(self, "session_dir", None) else "oturum"
-        self._save_readable_for(self._current_readable_state(), name, "html")
+        save_readable_report(self, self._current_readable_state(), name, "html")
 
     def on_export_readable_md(self):
         name = self.session_dir.name if getattr(self, "session_dir", None) else "oturum"
-        self._save_readable_for(self._current_readable_state(), name, "md")
-
-    def on_open_history_readable_html(self):
-        session_path, state = self._selected_history_session_and_state()
-        self._open_readable_html_for(session_path, state)
-
-    def on_export_history_readable_html(self):
-        session_path, state = self._selected_history_session_and_state()
-        name = session_path.name if session_path else "oturum"
-        self._save_readable_for(state, name, "html")
-
-    def on_export_history_readable_md(self):
-        session_path, state = self._selected_history_session_and_state()
-        name = session_path.name if session_path else "oturum"
-        self._save_readable_for(state, name, "md")
+        save_readable_report(self, self._current_readable_state(), name, "md")
 
     def on_save_settings(self, show_message=True):
         self.collect_settings()
@@ -1774,8 +1457,8 @@ class MainWindow(QMainWindow):
         self.objection_btn.setEnabled(True)
         self.retry_summary_btn.setEnabled(False)
         self.project_input.setReadOnly(True)
-        self.delete_history_btn.setEnabled(False)
-        self.resume_history_btn.setEnabled(False)
+        self.history_panel.delete_history_btn.setEnabled(False)
+        self.history_panel.resume_history_btn.setEnabled(False)
 
         self.start_btn.setEnabled(False)
         self.continue_btn.setText("Sonraki Tura Geç")
@@ -2060,7 +1743,7 @@ class MainWindow(QMainWindow):
         self.objection_btn.setEnabled(False)
         self.cancel_decision_btn.setEnabled(False)
         self.project_input.setReadOnly(False)
-        self.delete_history_btn.setEnabled(True)
+        self.history_panel.delete_history_btn.setEnabled(True)
         self.retry_summary_btn.setEnabled(bool(self.worker and
             self.worker.completed_rounds == self.worker.rounds and
             self.worker.session_status in ("completed", "summary_failed")))
@@ -2107,7 +1790,7 @@ class MainWindow(QMainWindow):
         self.start_btn.setEnabled(False)
         self.retry_summary_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
-        self.delete_history_btn.setEnabled(False)
+        self.history_panel.delete_history_btn.setEnabled(False)
         self.summary_worker.start()
         self.update_classroom_controls()
 

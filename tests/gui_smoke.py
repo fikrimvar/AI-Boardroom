@@ -156,22 +156,22 @@ def main():
                 assert window.activity_alert.isVisible() and window.activity_alert_label.text() == error
                 assert "gönderilemedi" in window.activity_panel.title.text()
                 assert error in window.summary_view.toPlainText() and window.export_btn.isEnabled()
-                window.history_list.setCurrentRow(0)
-                history = window.history_view.toPlainText()
+                window.history_panel.history_list.setCurrentRow(0)
+                history = window.history_panel.history_view.toPlainText()
                 assert "Eksik · Hata oluştu" in history and error in history
                 assert "Nihai plan oluşturulmadı" in history
-                assert "API Kullanımı" not in history and not window.copy_history_task_btn.isVisible()
-                window.history_modes.setCurrentIndex(2)
-                assert window.history_view.toPlainText().count("API Kullanımı") == 1
-                assert window.history_view.verticalScrollBar().value() == 0
+                assert "API Kullanımı" not in history and not window.history_panel.copy_history_task_btn.isVisible()
+                window.history_panel.history_modes.setCurrentIndex(2)
+                assert window.history_panel.history_view.toPlainText().count("API Kullanımı") == 1
+                assert window.history_panel.history_view.verticalScrollBar().value() == 0
                 legacy = Path(temporary) / "eski-markdown"
                 legacy.mkdir()
                 (legacy / "ozet.md").write_text("# Arşiv raporu\n\nEski rapor korunur.", encoding="utf-8")
                 window.load_history_list()
-                window.history_list.setCurrentRow(0)
-                assert window.history_modes.currentIndex() == 0
-                assert "Eski rapor korunur." in window.history_view.toPlainText()
-                assert not window.history_views.task
+                window.history_panel.history_list.setCurrentRow(0)
+                assert window.history_panel.history_modes.currentIndex() == 0
+                assert "Eski rapor korunur." in window.history_panel.history_view.toPlainText()
+                assert not window.history_panel.history_views.task
                 window.worker.session_status = "save_failed"
                 window.update_classroom_controls()
                 assert window.export_transcript_btn.isVisible()
@@ -389,32 +389,32 @@ def main():
                     errors.append("Session location missing from UI")
                     app.exit(1)
                     return
-                for row in range(window.history_list.count()):
-                    item = window.history_list.item(row)
+                for row in range(window.history_panel.history_list.count()):
+                    item = window.history_panel.history_list.item(row)
                     if item.data(Qt.ItemDataRole.UserRole) == window.session_dir.name:
-                        window.history_list.setCurrentRow(row)
+                        window.history_panel.history_list.setCurrentRow(row)
                         break
-                assert window.history_modes.currentIndex() == 0
-                history = window.history_view.toPlainText()
+                assert window.history_panel.history_modes.currentIndex() == 0
+                history = window.history_panel.history_view.toPlainText()
                 assert "Uygulama Planı" in history and "Sorularınız ve yanıtlar" in history
                 assert "API Kullanımı" not in history and "Takip uyarıları" not in history
-                assert window.history_views.task == window.last_plan_md
-                window.copy_history_task_btn.click()
+                assert window.history_panel.history_views.task == window.last_plan_md
+                window.history_panel.copy_history_task_btn.click()
                 assert QApplication.clipboard().text() == window.last_plan_md
                 for index, name in enumerate(("Özet ve Plan", "Tartışma", "Teknik Kayıtlar")):
-                    window.history_modes.setCurrentIndex(index)
-                    document = window.history_print_document()
-                    assert document.toPlainText() == window.history_view.toPlainText()
+                    window.history_panel.history_modes.setCurrentIndex(index)
+                    document = window.history_panel.history_print_document()
+                    assert document.toPlainText() == window.history_panel.history_view.toPlainText()
                     assert document.toPlainText().startswith(name)
                     if index == 2:
                         assert document.toPlainText().count("Takip uyarıları") == 1
                         assert "Soru 2 (Q2)" in document.toPlainText()
                     pdf = Path(temporary) / f"rapor-{index}.pdf"
-                    assert window.save_history_pdf(str(pdf))
+                    assert window.history_panel.save_history_pdf(str(pdf))
                     assert pdf.read_bytes().startswith(b"%PDF-") and pdf.read_bytes().rstrip().endswith(b"%%EOF")
                 opened = []
                 ui.QDesktopServices.openUrl = lambda url: (opened.append(url.toLocalFile()) or True)
-                window.on_open_session_folder()
+                window.history_panel.on_open_session_folder()
                 if not opened or Path(opened[0]).resolve() != window.session_dir.resolve():
                     errors.append("Wrong session folder")
                     app.exit(1)
