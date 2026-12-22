@@ -10,12 +10,17 @@ from datetime import datetime, timezone
 from . import api_transport
 
 from .session_log import (PLAN_BODY_HEADING, PLAN_REVIEW_HEADING, PLAN_SECTION_TITLE,
-                          build_user_objection_report, cancellation_details, question_answers,
-                          save_incomplete_report, save_summary_md, save_transcript_json)
+                          question_answers, save_incomplete_report, save_summary_md, save_transcript_json)
 from . import routing
 from .config import (OPENROUTER_MODELS, PAID_PLAN_CRITIC, PAID_PLAN_MODELS, PAID_PLAN_SONNET,
                      PLAN_ASTRA, PLAN_FABLE, PLAN_HAIKU, PLAN_MUSE_EMBER, PLAN_NEON, PLAN_OPUS, PLAN_SOL)
-from .plan_options import (DETAIL_PROFILES, FENCED_CODE, OUTPUT_LIMITS, PLAN_REVIEW_MARKER, filter_code_blocks,
+from .negotiation import (DECISION_IDS_RE, META_BLOCK_MARKER, META_KEYS, META_LINE_RE,
+                          META_REFERENCE_PREFIX, META_SEPARATOR_RE, META_VALUE_PARTS, QUESTION_IDS_RE,
+                          answer_records, build_evidence_report, context_excerpt, decision_assessments,
+                          find_reference, format_decision_reviews, format_decision_updates,
+                          format_decisions, format_open_issues, meta_values, model_revision,
+                          parse_meta_block, parse_meta_record, question_for_answer, render_tracked_reply)
+from .plan_options import (DETAIL_PROFILES, OUTPUT_LIMITS, PLAN_REVIEW_MARKER, filter_code_blocks,
                            normalize_plan_options, plan_review, plan_rules, resolve_plan_detail)
 from .routing import RoutePolicy, PolicyError, RoutesExhausted, DailyQuotaExhausted, EmptyResponseError, error_kind, retry_after_seconds
 
@@ -45,32 +50,6 @@ PROVIDER_LABELS = {
     "openrouter": "OpenRouter (Cesitli)",
 }
 
-# Persona cevabinin sonuna eklenen, kullaniciya gosterilmeyen yapilandirilmis blok.
-# Bu sayede ekstra bir API cagrisi yapmadan (ayni cevabin icinde) Issue/Decision
-# takibi yapabiliyoruz.
-META_BLOCK_MARKER = "---META---"
-META_SEPARATOR_RE = re.compile(
-    r"(?m)^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?" + re.escape(META_BLOCK_MARKER) + r"(?:\*\*)?[ \t]*\r?$"
-)
-META_KEYS = {
-    "ACIK": "acik", "AÇIK": "acik", "COZULDU": "cozuldu", "ÇÖZÜLDÜ": "cozuldu",
-    "KARAR": "karar", "IPTAL": "iptal", "İPTAL": "iptal",
-    "GUNCELLE": "guncelle", "GÜNCELLE": "guncelle",
-    "YENIDEN_AC": "yeniden_ac", "YENİDEN_AÇ": "yeniden_ac",
-    "SORU": "soru", "YANIT": "yanit", "GORUS": "gorus", "GÖRÜŞ": "gorus",
-    "ITIRAZ": "itiraz", "İTİRAZ": "itiraz",
-    "ITIRAZ_COZULDU": "itiraz_cozuldu", "İTİRAZ_ÇÖZÜLDÜ": "itiraz_cozuldu",
-    "DESTEK": "destek", "KARSI": "karsi", "KARŞI": "karsi",
-    "MUDAHALE_YANITI": "mudahale_yaniti", "MÜDAHALE_YANITI": "mudahale_yaniti",
-}
-META_LINE_RE = re.compile(r"^(" + "|".join(META_KEYS) + r")\s*[:|]\s*(.*)$", re.IGNORECASE)
-QUESTION_IDS_RE = re.compile(r"#?Q\d+(?:\s*/\s*#?Q\d+)*", re.IGNORECASE)
-DECISION_IDS_RE = re.compile(r"#?D\d+(?:\s*[,/]\s*#?D\d+)*", re.IGNORECASE)
-META_REFERENCE_PREFIX = {"cozuldu": "I", "iptal": "D", "yanit": "Q", "itiraz": "D",
-                         "itiraz_cozuldu": "O", "destek": "D", "karsi": "D", "mudahale_yaniti": "U",
-                         "guncelle": "D", "yeniden_ac": "D"}
-META_VALUE_PARTS = {"soru": 2, "yanit": 2, "gorus": 3, "itiraz": 2, "itiraz_cozuldu": 2,
-                    "destek": 2, "karsi": 2, "mudahale_yaniti": 2, "guncelle": 3, "yeniden_ac": 3}
 FLOW_REVIEW = (
     "Kritik akışı baştan sona yürüt. Her adımda eylemi, sistemin veya sorumlunun tepkisini, "
     "değişen veriyi ve sonraki durumu belirle. Uygunsa tekrar veya eşzamanlı girişleri, "
@@ -98,15 +77,6 @@ class RoleResponseUnavailable(RoutesExhausted):
     def __init__(self, message, response_detail=None):
         super().__init__(message)
         self.response_detail = response_detail
-
-
-def context_excerpt(text, limit):
-    if len(text) <= limit:
-        return text
-    marker = "\n[Mesajın orta bölümü kısaltıldı]\n"
-    available = limit - len(marker)
-    head = available // 2
-    return text[:head] + marker + text[-(available - head):]
 
 
 @dataclass
@@ -684,134 +654,28 @@ class DiscussionEngine:
     # Meta blok ayristirma / uygulama
     # ------------------------------------------------------------------
     def _parse_meta_block(self, response_text):
-        """Separate the visible reply from the tracking records."""
-        if not response_text:
-            return "", {}
-        # Preserve offsets while ignoring markers and labels inside code examples.
-        searchable = FENCED_CODE.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), response_text)
-        separator = META_SEPARATOR_RE.search(searchable)
-        body_end = separator.start() if separator else len(response_text)
-        body = response_text[:body_end]
-        tail = ""
-        meta = {}
-        if separator:
-            malformed = []
-            offset = separator.end()
-            for original, line in zip(response_text[offset:].splitlines(keepends=True),
-                                      searchable[offset:].splitlines(keepends=True)):
-                token = line.strip()
-                if (meta or malformed) and (token == "---" or META_SEPARATOR_RE.fullmatch(token)):
-                    tail = response_text[offset + len(original):]
-                    break
-                record = self._meta_record(token)
-                if record:
-                    key, value = record
-                    meta.setdefault(key, []).append(value)
-                elif META_LINE_RE.match(token.removeprefix("- ").replace("**", "")):
-                    malformed.append(token)
-                elif original.strip():
-                    tail = response_text[offset:]
-                    meta.setdefault("warnings", []).append("META bloğunun bitişi belirsiz; sonraki metin görüşte korundu.")
-                    break
-                offset += len(original)
-            if malformed:
-                meta.setdefault("warnings", []).append(
-                    f"Okunamayan META kaydı ({len(malformed)} satır). İlk satır: {malformed[0][:250]}"
-                )
-        if not any(self._values(meta, key) for key in meta if key != "warnings"):
-            visible_lines, recovered = [], {}
-            for original, searchable_line in zip(body.split("\n"), searchable[:body_end].split("\n")):
-                record = self._meta_record(searchable_line, from_visible=True)
-                # A broken explicit block must not turn prose headings into new decisions or issues.
-                if record and not (separator and record[0] in ("karar", "acik")):
-                    key, value = record
-                    recovered.setdefault(key, []).append(value)
-                else:
-                    visible_lines.append(original)
-            if recovered:
-                body = "\n".join(visible_lines)
-                meta.update(recovered)
-                reason = "META bölümü boş veya okunamadı" if separator else "META ayırıcı yok"
-                meta.setdefault("warnings", []).append(f"{reason}. Görünür yanıttaki açık takip kayıtları okundu.")
-        visible = "\n\n".join(part.strip() for part in (body, tail) if part.strip())
-        return filter_code_blocks(visible, self.discussion_options["code"]), meta
+        return parse_meta_block(response_text, self.discussion_options["code"])
 
     @staticmethod
     def _meta_record(line, *, from_visible=False):
-        normalized = line.strip().removeprefix("- ").replace("**", "")
-        match = META_LINE_RE.match(normalized)
-        if not match:
-            return None
-        key = META_KEYS[match[1].upper().translate(str.maketrans("ÇĞİÖŞÜ", "CGIOSU"))]
-        value = match[2].strip()
-        if value.casefold() in ("yok", "-"):
-            return (key, value) if not from_visible else None
-        count = META_VALUE_PARTS.get(key, 1)
-        parts = [part.strip() for part in value.split("|", count - 1)]
-        missing_update_reason = (key == "guncelle" and len(parts) >= 2 and all(parts[:2])
-                                 and (len(parts) == 2 or not parts[2]))
-        if not missing_update_reason and (len(parts) != count or not all(parts)):
-            return None
-        if key == "yeniden_ac" and not re.fullmatch(r"#?[MQUE]\d+", parts[1], re.IGNORECASE):
-            return None
-        prefix = META_REFERENCE_PREFIX.get(key)
-        if prefix and (from_visible or key in ("guncelle", "yeniden_ac")):
-            reference = parts[0].partition("|")[0].rstrip() if key == "iptal" else parts[0]
-            if key == "yanit":
-                valid_ref = QUESTION_IDS_RE.fullmatch(reference)
-            elif key in ("destek", "karsi"):
-                valid_ref = DECISION_IDS_RE.fullmatch(reference)
-            else:
-                valid_ref = re.fullmatch(rf"#?{prefix}\d+", reference, re.IGNORECASE)
-            if not valid_ref:
-                return None
-        return key, value
+        return parse_meta_record(line, from_visible=from_visible)
 
     @staticmethod
     def _values(meta, key):
-        values = meta.get(key, [])
-        if isinstance(values, str):
-            values = [values]
-        return [v.strip() for v in values if v.strip().lower() not in ("yok", "-", "")]
+        return meta_values(meta, key)
 
     def _answer_records(self, meta):
-        for value in self._values(meta, "yanit"):
-            reference, _, answer = value.partition("|")
-            reference = reference.strip()
-            identifiers = (dict.fromkeys(token.strip().lstrip("#").upper() for token in reference.split("/"))
-                           if QUESTION_IDS_RE.fullmatch(reference) else [reference])
-            for identifier in identifiers:
-                yield identifier, answer.strip(), value
+        return answer_records(meta)
 
     def _question_for_answer(self, identifier, speaker):
-        question = next((item for item in self.questions if item["id"] == identifier), None)
-        if question and (question["to"] == speaker or (question["to"] == "Kurul" and
-                         identifier in self._offered_user_question_ids)):
-            return question
-        return None
+        return question_for_answer(self.questions, self._offered_user_question_ids, identifier, speaker)
 
     def _render_tracked_reply(self, meta, speaker):
-        """Display the participant's own words when it returns usable records without prose."""
-        paragraphs = []
-        for identifier, answer, _ in self._answer_records(meta):
-            question = self._question_for_answer(identifier, speaker)
-            if question and answer and (question["status"] == "open" or (question["to"] == "Kurul" and
-                    not any(reply.get("speaker") == speaker for reply in question_answers(question)))):
-                paragraphs.append(f"{question['id']} yanıtı — {answer}")
-        for value in self._values(meta, "gorus"):
-            topic, opinion, reason = [part.strip() for part in value.split("|", 2)]
-            paragraphs.append(f"{topic} — {opinion}\nGerekçe: {reason}")
-        paragraphs.extend(f"Öneri — {value}" for value in self._values(meta, "karar"))
-        return "\n\n".join(paragraphs)
+        return render_tracked_reply(meta, speaker, self.questions, self._offered_user_question_ids)
 
     @staticmethod
     def _reference(records, value, field):
-        token = value.split("|", 1)[0].strip().lstrip("#")
-        by_id = [item for item in records if item["id"].casefold() == token.casefold()]
-        if by_id:
-            return by_id[0]
-        exact = [item for item in records if item[field].casefold() == token.casefold()]
-        return exact[0] if len(exact) == 1 else None
+        return find_reference(records, value, field)
 
     def _new_decision(self, text, persona_name, current_round, message_id):
         self._decision_counter += 1
@@ -995,31 +859,13 @@ class DiscussionEngine:
                                        "model": actual_model})
 
     def _model_revision(self, speaker):
-        return sum(item["speaker"] == speaker for item in self.model_handoffs)
+        return model_revision(self.model_handoffs, speaker)
 
     def decision_assessments(self):
-        assessments = []
-        names = {p["name"] for p in self.personas}
-        revisions = {name: self._model_revision(name) for name in names}
-        evidence_round = self.last_full_round if self.round_extensions else self.rounds
-        for decision in self.decisions:
-            if decision["durum"] != "AKTİF":
-                continue
-            votes = [v for v in self.votes if v["decision_id"] == decision["id"]
-                     and v.get("model_revision", 0) == revisions.get(v["speaker"])]
-            latest = {v["speaker"]: v for v in votes}
-            full_round_votes = {v["speaker"]: v["stance"] for v in votes if v["round"] == evidence_round}
-            supporters = [n for n in sorted(names) if full_round_votes.get(n) == "support"
-                          and latest[n]["stance"] == "support"]
-            opponents = [v for v in latest.values() if v["stance"] == "oppose"]
-            objections = [o for o in self.objections if o["decision_id"] == decision["id"] and o["status"] == "open"]
-            review_required = bool(decision.get("pending_updates") or decision.get("user_conflicts"))
-            assessments.append({"id": decision["id"], "text": decision["ozet"], "review_required": review_required,
-                                "consensus": bool(names and set(supporters) == names and not opponents
-                                                  and not objections and not review_required),
-                                "supporters": supporters, "opponents": opponents, "objections": objections,
-                                "missing_final_support": sorted(names - set(supporters))})
-        return assessments
+        return decision_assessments(
+            self.personas, self.decisions, self.votes, self.objections,
+            self.model_handoffs, self.rounds, self.last_full_round, self.round_extensions,
+        )
 
     def _apply_user_objection_replies(self, meta, speaker, round_number, message_id):
         for value in self._values(meta, "mudahale_yaniti"):
@@ -1034,60 +880,12 @@ class DiscussionEngine:
                 self.meta_warnings.append(f"{speaker}: kullanıcı itirazı yanıtı eşleştirilemedi: {value}")
 
     def evidence_report(self, *, include_technical_warnings=True):
-        """Consensus is computed from recorded evidence, never invented by the summary model."""
-        assessments = self.decision_assessments()
-        agreed = [a for a in assessments if a["consensus"]]
-        disputed = [a for a in assessments if a["opponents"] or a["objections"]]
-        pending = [a for a in assessments if not (a["consensus"] or a["opponents"] or a["objections"] or a["review_required"])]
-        lines = ["## Üzerinde uzlaşılan konular", ""]
-        lines += [f"- {a['id']}: {a['text']} — son tam kurul turunda tüm katılımcılar açıkça destekledi."
-                  for a in agreed] or ["Açık destek kayıtlarıyla doğrulanmış ortak karar yok."]
-        lines += ["", "## Görüş ayrılığı devam eden konular", ""]
-        for item in disputed:
-            lines.append(f"- {item['id']}: {item['text']} — uzlaşı doğrulanmadı.")
-            for vote in item["opponents"]:
-                lines.append(f"  Karşı görüş ({vote['speaker']}): {vote['reason']}")
-            for objection in item["objections"]:
-                lines.append(f"  Açık itiraz {objection['id']} ({objection['speaker']}): {objection['reason']}")
-        if not disputed:
-            lines.append("Kayıtlı karşı görüş veya açık itiraz yok.")
-        if pending:
-            lines += ["", "## Onay/destek kaydı eksik", ""]
-            for item in pending:
-                lines.append(f"- {item['id']}: {item['text']} — uzlaşı doğrulanmadı.")
-                lines.append("  Son tam turda geçerli destek kaydı eksik olanlar: " + ", ".join(item["missing_final_support"]))
-        open_issues = [i for i in self.issues if i["durum"] == "AÇIK"]
-        if open_issues:
-            lines += ["", "## Açık konular", "", *(f"- {i['id']}: {i['baslik']}" for i in open_issues)]
-        lines += ["", "## Fikrini değiştiren ajanlar ve gerekçeleri", ""]
-        changes = [o for o in self.opinions if o["changed"]]
-        lines += [f"- Tur {o['round']}, {o['speaker']} / {o['topic']}: {o['previous']} → {o['stance']}. Gerekçe: {o['reason']}" for o in changes] or ["Kayıtlı görüş değişikliği yok."]
-        lines += ["", "## Cevaplanmamış sorular", ""]
-        questions = [q for q in self.questions if q["status"] == "open"]
-        lines += [f"- {q['id']}: {q['from']} → {q['to']}: {q['text']}" for q in questions] or ["Kayıtlı cevapsız soru yok."]
-        if self.user_objections:
-            lines += ["", build_user_objection_report(self.user_objections)]
-        if include_technical_warnings and (self.unresolved_references or self.meta_warnings):
-            lines += ["", "### Takip uyarıları", "", "META takibi eksik veya eşleşmeyen işlemler var; insan incelemesi gerekli."]
-            lines += [f"- {r['speaker']}, {r['type']}: {r['value']}" for r in self.unresolved_references]
-            lines += [f"- {warning}" for warning in self.meta_warnings]
-        cancelled = [d for d in self.decisions if d["durum"] == "İPTAL"]
-        if cancelled:
-            lines += ["", "### İptal edilen öneriler", ""]
-            for decision in cancelled:
-                details = cancellation_details(decision)
-                lines.append(f"- {decision['id']}: {decision['ozet']}" + (f" — {details}" if details else ""))
-        if any(d.get("replaces") for d in self.decisions):
-            lines.extend(["", "## Öneri değişiklikleri", "", self._format_decision_updates()])
-        if reviews := self._format_decision_reviews():
-            lines.extend(["", "## Yeniden incelenecek öneriler", "", reviews])
-        if self.round_extensions:
-            lines += ["", "## Ek turlar", "", f"Uzlaşı için esas alınan son tam kurul turu: {self.last_full_round}."]
-            for item in self.round_extensions:
-                label = "Odaklı ek değerlendirme" if item["kind"] == "focused" else "Tam kurul ek turu"
-                detail = f" — {item['instruction']}" if item["instruction"] else ""
-                lines.append(f"- Tur {item['round']} · {label} · {', '.join(item['participants'])}{detail}")
-        return "\n".join(lines)
+        return build_evidence_report(
+            self.decision_assessments(), self.issues, self.opinions, self.questions,
+            self.user_objections, self.decisions, self.unresolved_references,
+            self.meta_warnings, self.round_extensions, self.last_full_round,
+            include_technical_warnings=include_technical_warnings,
+        )
 
     def _previous_round_context(self, round_number):
         lines = []
@@ -1165,39 +963,16 @@ class DiscussionEngine:
                           ensure_ascii=False, separators=(",", ":"))
 
     def _format_open_issues(self):
-        open_issues = [i for i in self.issues if i["durum"] == "AÇIK"]
-        if not open_issues:
-            return "Şu an açık konu yok."
-        return "\n".join(f"- (#{i['id']}, Tur {i['tur']}, {i['acan']}) {i['baslik']}" for i in open_issues)
+        return format_open_issues(self.issues)
 
     def _format_decisions(self):
-        active_decisions = [d for d in self.decisions if d["durum"] == "AKTİF"]
-        if not active_decisions:
-            return "Henüz alınmış bir karar yok."
-        lines = []
-        for decision in active_decisions:
-            source = f", {decision['message_id']}" if decision.get("message_id") else ""
-            status = " — yeniden inceleme bekliyor" if decision.get("pending_updates") or decision.get("user_conflicts") else ""
-            lines.append(f"- (#{decision['id']}, Tur {decision['tur']}{source}) {decision['ozet']}{status}")
-        return "\n".join(lines)
+        return format_decisions(self.decisions)
 
     def _format_decision_reviews(self):
-        lines = []
-        for decision in self.decisions:
-            if decision["durum"] != "AKTİF":
-                continue
-            identifier = decision["id"]
-            for change in decision.get("pending_updates", []):
-                lines.append(f"- {identifier} — {change['speaker']} gerekçesiz değişiklik önerdi: {change['text']}")
-            for conflict in decision.get("user_conflicts", []):
-                lines.append(f"- {identifier} — {conflict['reference']} ile olası çelişki ({conflict['speaker']}): {conflict['text']}")
-        return "\n".join(lines)
+        return format_decision_reviews(self.decisions)
 
     def _format_decision_updates(self):
-        return "\n".join(f"- {d['replaces']} → {d['id']} (Tur {d['tur']}"
-                         + (f", {d['message_id']}" if d.get("message_id") else "")
-                         + f"): {d['update_reason']}"
-                         for d in self.decisions if d.get("replaces"))
+        return format_decision_updates(self.decisions)
 
     def _actual_model(self, provider, requested):
         details = self._last_call_details
