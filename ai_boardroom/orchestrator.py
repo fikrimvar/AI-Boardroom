@@ -4,15 +4,14 @@ import threading
 import json
 import time
 from collections import Counter
+from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from . import api_transport
-from copy import deepcopy
-
-from PyQt6.QtCore import QThread, pyqtSignal
 
 from .session_log import (PLAN_BODY_HEADING, PLAN_REVIEW_HEADING, PLAN_SECTION_TITLE,
                           build_user_objection_report, cancellation_details, question_answers,
-                          save_transcript_json, save_summary_md)
+                          save_incomplete_report, save_summary_md, save_transcript_json)
 from . import routing
 from .config import (OPENROUTER_MODELS, PAID_PLAN_CRITIC, PAID_PLAN_MODELS, PAID_PLAN_SONNET,
                      PLAN_ASTRA, PLAN_FABLE, PLAN_HAIKU, PLAN_MUSE_EMBER, PLAN_NEON, PLAN_OPUS, PLAN_SOL)
@@ -110,21 +109,23 @@ def context_excerpt(text, limit):
     return text[:head] + marker + text[-(available - head):]
 
 
-class DiscussionWorker(QThread):
-    message_ready = pyqtSignal(dict)
-    status = pyqtSignal(str)
-    round_paused = pyqtSignal(int)
-    finished_all = pyqtSignal(str, list, str)
-    error = pyqtSignal(str)
-    session_ended = pyqtSignal(str)
-    state_changed = pyqtSignal(dict)
-    routing_event = pyqtSignal(dict)
+@dataclass
+class DiscussionCallbacks:
+    on_message: object = None
+    on_status: object = None
+    on_round_paused: object = None
+    on_finished: object = None
+    on_error: object = None
+    on_session_ended: object = None
+    on_state_changed: object = None
+    on_routing_event: object = None
 
-    def __init__(self, project, personas, rounds, api_keys, pending_user_msgs,
+
+class DiscussionEngine:
+    def __init__(self, project, personas, rounds, api_keys, pending_user_msgs=None,
                  summary_provider=None, summary_model=None, session_path=None,
                  routing_config=None, catalog_loader=None, pacer=None, request_runner=None, quota_loader=None,
-                 discussion_options=None, require_plan_approval=False):
-        super().__init__()
+                 discussion_options=None, require_plan_approval=False, callbacks=None):
         self.project = project
         self.personas = deepcopy(personas)
         self.rounds = rounds
@@ -134,7 +135,8 @@ class DiscussionWorker(QThread):
         self.plan_approved = False
         self.plan_format_note = ""
         self.api_keys = dict(api_keys)
-        self.pending_user_msgs = pending_user_msgs
+        self.pending_user_msgs = pending_user_msgs if pending_user_msgs is not None else queue.Queue()
+        self.callbacks = callbacks or DiscussionCallbacks()
         self.summary_provider = summary_provider
         self.summary_model = summary_model
         self.discussion_options = normalize_plan_options(discussion_options)
@@ -273,12 +275,20 @@ class DiscussionWorker(QThread):
                 self.set_output_limit(output_limit)
             self._stop_event.clear()
 
+    def set_callbacks(self, callbacks=None):
+        self.callbacks = callbacks or DiscussionCallbacks()
+
+    def _emit(self, name, *args):
+        callback = getattr(self.callbacks, name, None)
+        if callback is not None:
+            callback(*args)
+
     def checkpoint(self):
         with self._lock:
             state = self.snapshot()
             if self.session_path:
                 save_transcript_json(self.session_path, self.project, self.transcript, **state)
-            self.state_changed.emit(state)
+            self._emit("on_state_changed", state)
 
     def _record(self, entry):
         with self._lock:
@@ -288,9 +298,9 @@ class DiscussionWorker(QThread):
                 self.checkpoint()
             except Exception:
                 # Keep even a failed-to-save message visible and available to manual export.
-                self.message_ready.emit(entry)
+                self._emit("on_message", entry)
                 raise
-        self.message_ready.emit(entry)
+        self._emit("on_message", entry)
 
     def submit_user_message(self, text, *, objection=False, question=False):
         with self._lock:
@@ -382,7 +392,7 @@ class DiscussionWorker(QThread):
                 r = self.completed_rounds + 1
                 extension = self._round_extension(r)
                 focused = bool(extension and extension["kind"] == "focused")
-                self.status.emit(f"Ek değerlendirme {r} yürütülüyor..." if focused else f"Tur {r} yürütülüyor...")
+                self._emit("on_status", f"Ek değerlendirme {r} yürütülüyor..." if focused else f"Tur {r} yürütülüyor...")
                 with self._lock:
                     self._previous_round_snapshot = (r, self._previous_round_context(r))
                 round_context = []
@@ -416,7 +426,7 @@ class DiscussionWorker(QThread):
                 self.accepting_messages = False
                 if not self.pending_user_msgs.empty():
                     self.session_status = "review_required"
-                    self.status.emit("Son konuşmadan sonra müdahale geldi; nihai rapor oluşturulmadı.")
+                    self._emit("on_status", "Son konuşmadan sonra müdahale geldi; nihai rapor oluşturulmadı.")
                     return
                 self.session_status = "summarizing"
                 self.checkpoint()
@@ -424,41 +434,40 @@ class DiscussionWorker(QThread):
             self._check_stop()
             source = f"{PROVIDER_LABELS.get(prov, prov)} · {model}"
             self.save_summary_result(summary, source)
-            self.finished_all.emit(summary, self.transcript, source)
+            self._emit("on_finished", summary, self.transcript, source)
         except DiscussionStopped:
             self.interrupted_stage = self.session_status
             self.session_status = "stopped"
-            self.status.emit("Durduruldu. Tamamlanan mesajlar korundu; oturum eksik.")
+            self._emit("on_status", "Durduruldu. Tamamlanan mesajlar korundu; oturum eksik.")
         except SummaryFailed as exc:
             self.session_status = "summary_failed"
             self.last_error = str(exc)
-            self.error.emit(self.last_error)
+            self._emit("on_error", self.last_error)
         except (PolicyError, RoutesExhausted, DailyQuotaExhausted) as exc:
             self.session_status = "failed"
             self.last_error = str(exc)
-            self.error.emit(self.last_error)
+            self._emit("on_error", self.last_error)
         except Exception as exc:
             self.session_status = "summary_failed" if self.completed_rounds == self.rounds else "failed"
             self.last_error = f"İşlem başarısız ({type(exc).__name__}); tamamlanan mesajlar korundu."
-            self.error.emit(self.last_error)
+            self._emit("on_error", self.last_error)
         finally:
             self.accepting_messages = False
             try:
                 self.checkpoint()
                 if self.session_path and self.session_status != "completed":
-                    from .session_log import save_incomplete_report
                     save_incomplete_report(self.session_path, self.project, self.transcript, self.snapshot())
             except Exception:
                 self.session_status = "save_failed"
-                self.error.emit("Kayıt diske yazılamadı. Uygulamayı kapatmadan konuşmayı dışa aktarın.")
-            self.session_ended.emit(self.session_status)
+                self._emit("on_error", "Kayıt diske yazılamadı. Uygulamayı kapatmadan konuşmayı dışa aktarın.")
+            self._emit("on_session_ended", self.session_status)
 
     def _pause_round(self, round_number, status):
         self._check_stop()
         self.is_paused = True
         self.session_status = status
         self.checkpoint()
-        self.round_paused.emit(round_number)
+        self._emit("on_round_paused", round_number)
         while self.is_paused:
             self._check_stop()
             self._stop_event.wait(0.05)
@@ -505,7 +514,7 @@ class DiscussionWorker(QThread):
                     if not self._retrying_round:
                         context.append(f"{speaker}: Bu turdaki yanıt henüz alınamadı."
                                        + (" Önceki görüşü ortak kayıttadır." if pinned else ""))
-                    self.status.emit(f"Tur {round_number} · {speaker} yanıt veremedi. Kalan katılımcılar kontrol ediliyor.")
+                    self._emit("on_status", f"Tur {round_number} · {speaker} yanıt veremedi. Kalan katılımcılar kontrol ediliyor.")
             if missing:
                 self._pause_round(round_number, "round_incomplete")
                 self._retrying_round = True
@@ -663,7 +672,7 @@ class DiscussionWorker(QThread):
                 try:
                     save_summary_md(self.session_path, self.project, self.transcript, summary, source, state=self.snapshot())
                 except OSError:
-                    self.status.emit("Plan oturum kaydına yazıldı. Markdown dosyası oluşturulamadı.")
+                    self._emit("on_status", "Plan oturum kaydına yazıldı. Markdown dosyası oluşturulamadı.")
 
     def generate_summary_only(self, provider=None, model=None):
         if self.completed_rounds != self.rounds or self.session_status == "review_required":
@@ -1305,13 +1314,13 @@ class DiscussionWorker(QThread):
         with self._lock:
             self.routing_events.append(event)
             self.checkpoint()
-        self.routing_event.emit(dict(event))
+        self._emit("on_routing_event", dict(event))
         return event
 
     def _routing_wait(self, seconds, reason="Bekleme"):
         self._check_stop()
         if seconds > 0:
-            self.status.emit(f"{reason}: {seconds:.1f} sn. Durdur ile iptal edebilirsiniz.")
+            self._emit("on_status", f"{reason}: {seconds:.1f} sn. Durdur ile iptal edebilirsiniz.")
             self._route_event("wait", seconds=round(seconds, 2), reason=reason)
             if self._stop_event.wait(seconds):
                 raise DiscussionStopped()
@@ -1335,7 +1344,7 @@ class DiscussionWorker(QThread):
                 raise DailyQuotaExhausted("Sağlayıcının ortak günlük kotası dolu; aynı hesapta model değişimi kotayı yenilemez.")
             self.pacer.acquire(pace_key, interval, lambda delay: self._routing_wait(delay, "Çağrı aralığı / ortak kota beklemesi"))
             self._check_stop()
-            self.status.emit(f"{PROVIDER_LABELS.get(prov, prov)} / {model}: yanıt bekleniyor...")
+            self._emit("on_status", f"{PROVIDER_LABELS.get(prov, prov)} / {model}: yanıt bekleniyor...")
             with self._lock:
                 self._skip_event.clear()
                 self._request_sequence += 1
@@ -1396,7 +1405,7 @@ class DiscussionWorker(QThread):
                         if next_limit and output_limit and next_limit > output_limit:
                             self._route_event("retry", provider=prov, model=model, reason=kind, seconds=0,
                                               output_token_limit=next_limit)
-                            self.status.emit(
+                            self._emit("on_status",
                                 f"{model}: yanıt {output_limit:,} token tavanında kesildi; "
                                 f"{next_limit:,} tavanla yeniden deneniyor...".replace(",", ".")
                             )
@@ -1412,7 +1421,7 @@ class DiscussionWorker(QThread):
                             if delay > 0:
                                 self._routing_wait(delay, "Geçici servis hatası sonrası yeniden deneme")
                             else:
-                                self.status.emit(
+                                self._emit("on_status",
                                     f"{model}: yanıt süresi doldu; {next_timeout:.0f} sn süreyle yeniden deneniyor..."
                                 )
                             continue
@@ -1446,10 +1455,10 @@ class DiscussionWorker(QThread):
             try:
                 self.free_quota = self._quota_loader(self.api_keys.get("openrouter", ""))
             except Exception:
-                self.status.emit("Ücretsiz kota sorgulanamadı; kalan kota bilinmiyor. API hataları ayrıca takip edilecek.")
+                self._emit("on_status", "Ücretsiz kota sorgulanamadı; kalan kota bilinmiyor. API hataları ayrıca takip edilecek.")
             if self.free_quota:
                 q = self.free_quota
-                self.status.emit(f"OpenRouter günlük ücretsiz kota: kullanılan {q.get('used', '?')} / {q.get('limit', '?')}; kalan {q.get('remaining', '?')}.")
+                self._emit("on_status", f"OpenRouter günlük ücretsiz kota: kullanılan {q.get('used', '?')} / {q.get('limit', '?')}; kalan {q.get('remaining', '?')}.")
                 self.checkpoint()
                 if q.get("remaining") == 0:
                     self.pacer.block_daily(self.pacer.key("openrouter", self.api_keys.get("openrouter", "")))
@@ -1472,9 +1481,9 @@ class DiscussionWorker(QThread):
         if pinned:
             candidates = [c for c in candidates if (c["provider"], c["model"]) == (provider, model)]
             if handoff:
-                self.status.emit(f"{role_name}: kullanıcı seçimiyle {model} devir için deneniyor.")
+                self._emit("on_status", f"{role_name}: kullanıcı seçimiyle {model} devir için deneniyor.")
             else:
-                self.status.emit(f"{role_name}: model sabit — {pinned['actual_model']}. Otomatik model değişimi kapalı.")
+                self._emit("on_status", f"{role_name}: model sabit — {pinned['actual_model']}. Otomatik model değişimi kapalı.")
         event_start = len(self.routing_events)
         error_start = len(self.api_errors)
         self._route_event("plan", candidates=candidates,
@@ -1501,7 +1510,7 @@ class DiscussionWorker(QThread):
                     self._route_event("skipped", provider=prov, model=mid, reason="model_cooldown")
                     continue
             if (prov, mid) != (provider, model):
-                self.status.emit(f"{model} yanıt veremedi; aynı katmanda {mid} deneniyor.")
+                self._emit("on_status", f"{model} yanıt veremedi; aynı katmanda {mid} deneniyor.")
                 self._route_event("fallback", provider=prov, model=mid, reason="primary_unavailable")
             try:
                 candidate_error_start = len(self.api_errors)
@@ -1842,22 +1851,3 @@ class DiscussionWorker(QThread):
                   "doğrulanmış karar değildir. Çelişki halinde müzakere kayıtları esas alınmalıdır.\n\n"
                   f"{PLAN_BODY_HEADING}\n\n")
         return evidence + f"\n\n## {PLAN_SECTION_TITLE}\n\n" + notice + text, used_prov, used_model
-
-
-class SummaryWorker(QThread):
-    result = pyqtSignal(str, str)
-    error = pyqtSignal(str)
-
-    def __init__(self, discussion, provider=None, model=None):
-        super().__init__()
-        self.discussion = discussion
-        self.provider, self.model = provider, model
-
-    def run(self):
-        try:
-            text, source = self.discussion.generate_summary_only(self.provider, self.model)
-            self.result.emit(text, source)
-        except SummaryFailed as exc:
-            self.error.emit(str(exc) + " Önceki rapor korundu.")
-        except Exception as exc:
-            self.error.emit(f"Özet oluşturulamadı ({type(exc).__name__}). Önceki rapor korundu.")

@@ -7,7 +7,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from test_boardroom import DiscussionWorker, RAW_CALL
+from test_boardroom import DiscussionEngine, RAW_CALL
 from ai_boardroom.config import active_api_keys
 from ai_boardroom.model_catalog import (CATALOG_VERSION, cached_catalog, filter_catalog_entries,
                                         is_free, is_valid_model_id, merged_models, normalize_catalog)
@@ -49,12 +49,12 @@ class RoutingTests(unittest.TestCase):
             self.waits.append(seconds)
             self.clock[0] += seconds
         self.worker._routing_wait = wait
-        self.guard = patch.object(DiscussionWorker, "_raw_call", side_effect=AssertionError("Network forbidden"))
+        self.guard = patch.object(DiscussionEngine, "_raw_call", side_effect=AssertionError("Network forbidden"))
         self.guard.start()
         self.addCleanup(self.guard.stop)
 
     def make_worker(self):
-        worker = DiscussionWorker("Test", [{"name": "Mimar", "role": "Test", "provider": "openrouter", "model": "a:free"}],
+        worker = DiscussionEngine("Test", [{"name": "Mimar", "role": "Test", "provider": "openrouter", "model": "a:free"}],
                                   1, {"openrouter": "private-test-key"}, queue.Queue(),
                                   summary_provider="openrouter", summary_model="b:free",
                                   session_path=Path(self.temp.name), routing_config=self.cfg,
@@ -445,7 +445,7 @@ class RoutingTests(unittest.TestCase):
 
     def test_live_progress_signal_includes_model_trial_and_fallback_position(self):
         events = []
-        self.worker.routing_event.connect(events.append)
+        self.worker.callbacks.on_routing_event = events.append
         def fake(provider, model, *args, **kwargs):
             if model == "a:free":
                 raise Limited()
@@ -458,7 +458,7 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(attempt["attempt"], 1)
         self.assertEqual(attempt["attempt_limit"], 1)
         with patch.object(self.worker._stop_event, "wait", return_value=False):
-            DiscussionWorker._routing_wait(self.worker, 0.01)
+            DiscussionEngine._routing_wait(self.worker, 0.01)
         self.assertEqual(events[-1]["event"], "wait")
         self.assertEqual(events[-1]["model"], "b:free")
 
@@ -556,7 +556,7 @@ class RoutingTests(unittest.TestCase):
                 self.assertTrue(self.worker.request_skip_current_model(event["request_id"]))
             elif event["event"] == "attempt" and event["model"] == "b:free":
                 self.assertFalse(self.worker.request_skip_current_model(old[0]))
-        self.worker.routing_event.connect(event_received)
+        self.worker.callbacks.on_routing_event = event_received
         def runner(**request):
             if request["skip_event"].is_set():
                 raise api_transport.ModelSkipped()

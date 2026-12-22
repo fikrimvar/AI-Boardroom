@@ -23,7 +23,7 @@ from .config import (load_config, save_config, SESSIONS_DIR, OPENROUTER_MODELS, 
                      apply_paid_plan_preset, apply_plan_team_preset, PLAN_CHAIR_SHORTCUTS, PLAN_TEAM_PRESETS,
                      PAID_PLAN_MODELS, PAID_PLAN_MODERATOR, PAID_PLAN_PARTICIPANTS)
 from .plan_options import CODE_POLICIES, OUTPUT_LIMITS, PLAN_DETAILS, PROJECT_SCALES, normalize_plan_options
-from .orchestrator import DiscussionWorker, SummaryWorker
+from .ui.workers import DiscussionWorker, SummaryWorker
 from .session_log import (new_session_dir, build_summary_report, build_tracking_html, load_session_report,
                           build_api_html, read_session_state, session_status_label, extract_application_task,
                           load_history_views, extract_plan_review)

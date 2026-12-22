@@ -79,7 +79,7 @@ def prepare_offline(ui, orchestrator, session_log, config, cfg, sessions, simula
     def wait(self, seconds, reason=""):
         self._check_stop()
         clock[0] += seconds
-    orchestrator.DiscussionWorker._routing_wait = wait
+    orchestrator.DiscussionEngine._routing_wait = wait
     seen = []
     def raw(self, provider, model, prompt, key, system_prompt=None):
         if simulate_rate_limit and not seen and model == identifiers[0]:
@@ -90,7 +90,7 @@ def prepare_offline(ui, orchestrator, session_log, config, cfg, sessions, simula
         text = fake_response(self, provider, model, prompt, key, system_prompt)
         self._save_call_usage(provider, model, model, 100, 100, 0, "stop")
         return text
-    orchestrator.DiscussionWorker._raw_call = raw
+    orchestrator.DiscussionEngine._raw_call = raw
 
 
 def main():

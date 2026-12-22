@@ -12,6 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from ai_boardroom import account, account_ui, config, main as ui, model_catalog, model_ui, orchestrator, routing, session_log
+from ai_boardroom.ui.workers import DiscussionWorker
 
 
 def _sample_catalog():
@@ -65,7 +66,7 @@ class BaselineBehaviorTests(unittest.TestCase):
             patch.object(routing, "fetch_free_quota", side_effect=AssertionError("Network forbidden")),
             patch.object(account, "fetch_account", side_effect=AssertionError("Network forbidden")),
             patch.object(account_ui, "fetch_account", side_effect=AssertionError("Network forbidden")),
-            patch.object(orchestrator.DiscussionWorker, "_raw_call", side_effect=AssertionError("Network forbidden")),
+            patch.object(orchestrator.DiscussionEngine, "_raw_call", side_effect=AssertionError("Network forbidden")),
             patch.object(ui, "load_config", side_effect=lambda: deepcopy(self.cfg)),
             patch.object(ui, "save_config", side_effect=lambda data: self.saved_configs.append(deepcopy(data))),
             patch.object(QMessageBox, "warning", side_effect=lambda *args: (self.warnings.append(args[1:3]) or QMessageBox.StandardButton.Ok)),
@@ -188,17 +189,18 @@ class BaselineBehaviorTests(unittest.TestCase):
 
     def test_summary_retry_guards_layer_permission_and_preserves_report_on_error(self):
         window = self.make_window()
-        worker = orchestrator.DiscussionWorker(
+        engine = orchestrator.DiscussionEngine(
             "Konu", [{"name": "Mimar", "role": "Test", "provider": "openrouter", "model": config.OPENROUTER_MODELS[0]}],
             1, {"openrouter": "offline-free-key"}, queue.Queue(),
             summary_provider="openrouter", summary_model=config.OPENROUTER_MODELS[0],
             session_path=self.sessions / "retry-test",
             routing_config={**deepcopy(routing.DEFAULT_ROUTING), "mode": "free"},
         )
-        worker.session_path.mkdir()
-        worker.completed_rounds = 1
-        worker.session_status = "completed"
-        worker.summary_text = "Önceki özet"
+        engine.session_path.mkdir()
+        engine.completed_rounds = 1
+        engine.session_status = "completed"
+        engine.summary_text = "Önceki özet"
+        worker = DiscussionWorker(engine=engine)
         window.worker = worker
         window.last_summary_md = "Önceki tam rapor"
         window.last_plan_md = "Önceki plan"
@@ -211,14 +213,14 @@ class BaselineBehaviorTests(unittest.TestCase):
         self.assertEqual(self.warnings[-1][0], "Katman değişti")
 
         # Paid session without paid_enabled must block retry.
-        worker.routing_config["mode"] = "paid"
+        engine.routing_config["mode"] = "paid"
         window.allow_paid_check.setChecked(False)
         window.on_retry_summary()
         self.assertIsNone(window.summary_worker)
         self.assertEqual(self.warnings[-1][0], "Ücretli katman")
 
         # Save error during on_summary_rebuilt keeps previous rendered report intact.
-        with patch.object(worker, "save_summary_result", side_effect=OSError("disk")):
+        with patch.object(engine, "save_summary_result", side_effect=OSError("disk")):
             window.on_summary_rebuilt("Yeni özet", "Test")
         self.assertTrue(window._summary_retry_failed)
         self.assertEqual(window.last_summary_md, "Önceki tam rapor")

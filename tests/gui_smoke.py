@@ -36,7 +36,7 @@ def main():
             data["models"].append({**data["models"][0], "id": "demo/zz-transfer:free", "name": "Devir adayı"})
             return data
         model_ui.cached_catalog = model_ui.fetch_catalog = routing.fetch_catalog = catalog_with_reserve
-        ordinary_demo_call = orchestrator.DiscussionWorker._raw_call
+        ordinary_demo_call = orchestrator.DiscussionEngine._raw_call
         held = []
         failed_round_two = []
         recovery_clicked = []
@@ -58,7 +58,7 @@ def main():
             if system_prompt and "Önce yanıtlanacak kullanıcı soruları: Q2." in prompt:
                 answer += "\nYANIT: Q2 | Yerel SQLite kullanılabilir."
             return answer
-        orchestrator.DiscussionWorker._raw_call = demo_call
+        orchestrator.DiscussionEngine._raw_call = demo_call
         cfg["routing"].update(free_fallbacks=[], max_fallbacks=0, free_catalog_fallback=True, free_max_fallbacks=0)
         errors = []
         QMessageBox.information = lambda *args: QMessageBox.StandardButton.Ok

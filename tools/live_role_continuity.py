@@ -15,18 +15,16 @@ def main():
     parser.add_argument('--run', action='store_true')
     if not parser.parse_args().run:
         parser.error('Gerçek ücretsiz çağrılar için --run gerekli')
-    from PyQt6.QtCore import QCoreApplication
     from ai_boardroom.config import load_config, active_api_keys
-    from ai_boardroom.orchestrator import DiscussionWorker
+    from ai_boardroom.orchestrator import DiscussionCallbacks, DiscussionEngine
     from ai_boardroom.routing import DEFAULT_ROUTING
-    app = QCoreApplication([])
-    worker = DiscussionWorker('Rol sürekliliği canlı kontrolü', [], 2,
+    worker = DiscussionEngine('Rol sürekliliği canlı kontrolü', [], 2,
         active_api_keys(load_config(), 'free'), queue.Queue(), routing_config={
             **DEFAULT_ROUTING, 'mode': 'free', 'max_retries': 0,
             'free_retry_same_model': False, 'free_max_fallbacks': 1,
             'free_fallbacks': ['nvidia/nemotron-3.5-lightning:free'],
-            'free_catalog_fallback': False})
-    worker.status.connect(lambda text: print(text, flush=True))
+            'free_catalog_fallback': False},
+        callbacks=DiscussionCallbacks(on_status=lambda text: print(text, flush=True)))
     result = {'test': 'real_free_role_continuity', 'responses': []}
     try:
         for turn in (1, 2):

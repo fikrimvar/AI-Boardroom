@@ -22,7 +22,6 @@ def main():
         parser.error("Gerçek API testi için --run gerekli.")
 
     import requests
-    from PyQt6.QtCore import QCoreApplication
     from ai_boardroom.config import CONFIG_FILE
     from ai_boardroom import orchestrator
     from ai_boardroom.session_log import new_session_dir
@@ -42,7 +41,6 @@ def main():
                             for field in ("prompt", "completion")):
             print("Model bulunamadı veya ücretsiz değil; çağrı yapılmadı:", model)
             return 1
-    app = QCoreApplication([])
     topic = ("CANLI OPENROUTER TESTİ: Tek kişinin kendi bilgisayarında kullanacağı basit bir yapılacaklar "
              "listesinde JSON dosyası mı SQLite mı seçilmeli? İnternet, hesap açma, bildirim ve çok "
              "kullanıcılı kullanım kapsam dışı. Kararı gerekçelendir; gereksiz özellik ekleme.")
@@ -60,11 +58,11 @@ def main():
     orchestrator.SUMMARY_FALLBACK_ORDER = ["openrouter"]
     orchestrator.MAX_RETRIES = 0
     session = new_session_dir(topic)
-    worker = orchestrator.DiscussionWorker(topic, personas, 2, {"openrouter": key}, queue.Queue(),
+    worker = orchestrator.DiscussionEngine(topic, personas, 2, {"openrouter": key}, queue.Queue(),
                                           summary_provider="openrouter", summary_model=models[2], session_path=session)
-    worker.round_paused.connect(lambda number: worker.resume())
-    worker.status.connect(lambda text: print(text, flush=True))
-    worker.error.connect(lambda text: print(text, flush=True))
+    worker.callbacks.on_round_paused = lambda number: worker.resume()
+    worker.callbacks.on_status = lambda text: print(text, flush=True)
+    worker.callbacks.on_error = lambda text: print(text, flush=True)
     worker.run()
     exported = ROOT / "outputs" / session.name
     exported.mkdir(parents=True, exist_ok=True)

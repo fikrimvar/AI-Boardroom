@@ -10,17 +10,11 @@ import sys
 import unittest
 from unittest.mock import patch
 
-try:
-    from PyQt6.QtCore import QThread
-except ImportError:
-    from qt_stub import install
-    install()
-
-from ai_boardroom.orchestrator import DiscussionWorker, SummaryWorker
+from ai_boardroom.orchestrator import DiscussionEngine
 from ai_boardroom.session_log import (atomic_write, build_tracking_html, build_summary_report,
                                      extract_application_task, extract_plan_review, load_history_views, load_session_report)
 
-RAW_CALL = DiscussionWorker._raw_call
+RAW_CALL = DiscussionEngine._raw_call
 
 
 class BoardroomTests(unittest.TestCase):
@@ -30,12 +24,12 @@ class BoardroomTests(unittest.TestCase):
         self.path = Path(self.directory.name)
         self.personas = [{"name": name, "role": "test", "provider": "openai", "model": "fake"}
                          for name in ("Mimar", "Eleştirmen")]
-        self.worker = DiscussionWorker("Test", self.personas, 1,
+        self.worker = DiscussionEngine("Test", self.personas, 1,
             {p: "test-key" for p in ["openai", "gemini", "groq", "anthropic", "openrouter"]}, queue.Queue(), session_path=self.path,
             summary_provider="openai", summary_model="fake",
             routing_config={"mode": "paid", "paid_enabled": True, "paid_interval_seconds": 0, "backoff_seconds": 0})
         # Fail closed if a test accidentally reaches the network boundary.
-        self.network = patch.object(DiscussionWorker, "_raw_call", side_effect=AssertionError("Network forbidden"))
+        self.network = patch.object(DiscussionEngine, "_raw_call", side_effect=AssertionError("Network forbidden"))
         self.network.start()
         self.addCleanup(self.network.stop)
 
@@ -89,7 +83,7 @@ class BoardroomTests(unittest.TestCase):
         saved = self.data()
         self.assertEqual(saved["decisions"][2]["replaces"], "D2")
         self.assertEqual(saved["decisions"][2]["proposer"], "Sen")
-        restored = DiscussionWorker(worker.project, worker.personas, worker.rounds, {}, queue.Queue())
+        restored = DiscussionEngine(worker.project, worker.personas, worker.rounds, {}, queue.Queue())
         restored.restore_round(saved, "onceki-oturum")
         self.assertEqual(restored.decisions, worker.decisions)
         self.assertIn("D2 → D3", restored._format_decision_updates())
@@ -251,7 +245,7 @@ class BoardroomTests(unittest.TestCase):
     def test_stop_at_pause_preserves_records(self):
         self.worker.rounds = 3
         self.worker.call_llm = lambda *args: "cevap"
-        self.worker.round_paused.connect(lambda r: self.worker.stop())
+        self.worker.callbacks.on_round_paused = lambda r: self.worker.stop()
         self.worker.run()
         self.assertEqual(self.data()["status"], "stopped")
         self.assertEqual(self.data()["completed_rounds"], 1)
@@ -259,9 +253,9 @@ class BoardroomTests(unittest.TestCase):
     def test_pause_resume_and_selected_round_counts(self):
         for rounds in (1, 2, 4):
             with self.subTest(rounds=rounds):
-                worker = DiscussionWorker("Test", self.personas, rounds, {}, queue.Queue())
+                worker = DiscussionEngine("Test", self.personas, rounds, {}, queue.Queue())
                 worker.call_llm = lambda *args: "cevap"
-                worker.round_paused.connect(lambda r: worker.resume())
+                worker.callbacks.on_round_paused = lambda r, w=worker: w.resume()
                 calls = []
                 def summary(*args):
                     self.assertEqual(worker.completed_rounds, rounds)
@@ -301,7 +295,7 @@ class BoardroomTests(unittest.TestCase):
 
         worker._raw_call = response
         worker._routing_wait = lambda seconds, reason: waits.append((seconds, reason))
-        worker.round_paused.connect(resume)
+        worker.callbacks.on_round_paused = resume
         worker.synthesize = lambda *args: ("Rapor", "openai", "summary")
         worker.run()
         self.assertEqual(pauses, [(1, 1, "paused"), (2, 1, "round_incomplete")])
@@ -340,7 +334,7 @@ class BoardroomTests(unittest.TestCase):
                 worker.resume()
 
         worker._raw_call = response
-        worker.round_paused.connect(resume)
+        worker.callbacks.on_round_paused = resume
         worker.synthesize = lambda *args: (worker.evidence_report(), "openai", "summary")
         worker.run()
         self.assertEqual(approvals, [True])
@@ -391,7 +385,7 @@ class BoardroomTests(unittest.TestCase):
 
         worker._raw_call = raw
         worker._routing_wait = lambda *_: None
-        worker.round_paused.connect(resume)
+        worker.callbacks.on_round_paused = resume
         worker.synthesize = lambda *args: (worker.evidence_report(), "openai", "summary")
         worker.run()
         self.assertEqual(pauses, [("x", True), ("x", False)])
@@ -412,7 +406,7 @@ class BoardroomTests(unittest.TestCase):
             return "Görüş"
 
         worker._raw_call = response
-        worker.round_paused.connect(lambda r: worker.stop() if worker.session_status == "round_incomplete" else worker.resume())
+        worker.callbacks.on_round_paused = lambda r: worker.stop() if worker.session_status == "round_incomplete" else worker.resume()
         worker.run()
         state = self.data()
         self.assertEqual(state["status"], "stopped")
@@ -454,7 +448,7 @@ class BoardroomTests(unittest.TestCase):
         self.assertIn("Ek koşul", context[0])
 
     def restore_worker(self, state):
-        worker = DiscussionWorker(state["project"], state["participants"], state["rounds"],
+        worker = DiscussionEngine(state["project"], state["participants"], state["rounds"],
                                   self.worker.api_keys, queue.Queue(), routing_config=self.worker.routing_config,
                                   require_plan_approval=True)
         worker.restore_round(state, self.path.name)
@@ -482,7 +476,7 @@ class BoardroomTests(unittest.TestCase):
                 worker.stop()
 
         worker._raw_call = answer
-        worker.round_paused.connect(review)
+        worker.callbacks.on_round_paused = review
         worker.run()
         self.assertEqual(pauses, [(1, "round_incomplete", ["Eleştirmen"], 0), (1, "paused", [], 1)])
         self.assertEqual(calls[0][0], "Tur 1 / Eleştirmen")
@@ -501,7 +495,7 @@ class BoardroomTests(unittest.TestCase):
         worker = self.restore_worker(self.data())
         checkpoints = []
         worker.call_llm = lambda *a: self.fail("Model cannot be called before the user proceeds")
-        worker.round_paused.connect(lambda number: (checkpoints.append((number, worker.session_status)), worker.stop()))
+        worker.callbacks.on_round_paused = lambda number: (checkpoints.append((number, worker.session_status)), worker.stop())
         worker.run()
         self.assertEqual(checkpoints, [(1, "paused")])
         self.assertEqual(worker.completed_rounds, 1)
@@ -529,7 +523,7 @@ class BoardroomTests(unittest.TestCase):
                     reports.append(worker.plan_format_note)
                     return "Plan", "openai", "fake"
 
-                worker.round_paused.connect(review)
+                worker.callbacks.on_round_paused = review
                 worker.synthesize = synthesize
                 worker.run()
                 self.assertEqual(reports, ["İki haftaya böl"] if expect_plan else [])
@@ -589,7 +583,7 @@ class BoardroomTests(unittest.TestCase):
             prompts.append(prompt)
             return next(answers)
         self.worker._call_provider_with_retry = fake
-        self.worker.round_paused.connect(lambda r: self.worker.resume())
+        self.worker.callbacks.on_round_paused = lambda r: self.worker.resume()
         self.worker.synthesize = lambda *args: ("rapor", "openai", "fake")
         self.worker.run()
         self.assertEqual(self.worker.session_status, "completed")
@@ -623,7 +617,7 @@ class BoardroomTests(unittest.TestCase):
             return purpose
 
         worker._call_provider_with_retry = fake
-        worker.round_paused.connect(lambda r: worker.resume())
+        worker.callbacks.on_round_paused = lambda r: worker.resume()
         worker.synthesize = lambda *args: (worker.evidence_report(), "openai", "fake")
         worker.run()
         self.assertEqual(worker.session_status, "completed")
@@ -773,7 +767,7 @@ class BoardroomTests(unittest.TestCase):
 
     def test_disk_error_preserves_message_in_memory_and_emits_for_export(self):
         shown = []
-        self.worker.message_ready.connect(shown.append)
+        self.worker.callbacks.on_message = shown.append
         with patch("ai_boardroom.orchestrator.save_transcript_json", side_effect=OSError("disk")):
             with self.assertRaises(OSError):
                 self.worker._record({"speaker": "Mimar", "round": 1, "text": "cevap"})
@@ -788,6 +782,7 @@ class BoardroomTests(unittest.TestCase):
         self.assertIn("eski kayıt", report)
 
     def test_summary_worker_entry_uses_background_thread_and_failure_preserves_report(self):
+        from ai_boardroom.ui.workers import SummaryWorker
         self.worker.completed_rounds = 1
         self.worker.summary_text = "önceki rapor"
         caller = threading.get_ident()
@@ -988,7 +983,7 @@ class BoardroomTests(unittest.TestCase):
             calls.append((args, kwargs))
             return next(responses)
         self.worker._call_provider_with_retry = fake
-        self.worker.round_paused.connect(lambda r: self.worker.resume())
+        self.worker.callbacks.on_round_paused = lambda r: self.worker.resume()
         self.worker.run()
         self.assertEqual(self.worker.session_status, "completed")
         self.assertEqual(len(calls), 10)

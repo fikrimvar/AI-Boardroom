@@ -6,7 +6,7 @@ import unittest
 from ai_boardroom.config import (DEFAULT_CONFIG, PAID_PLAN_CRITIC, PAID_PLAN_MODELS, PAID_PLAN_MODERATOR,
                                 PAID_PLAN_SONNET, PAID_PLAN_TERRA, apply_paid_plan_preset, apply_plan_team_preset,
                                 apply_technical_plan_preset)
-from ai_boardroom.orchestrator import DiscussionWorker, SummaryFailed
+from ai_boardroom.orchestrator import DiscussionEngine, SummaryFailed
 from ai_boardroom.plan_options import filter_code_blocks, plan_review
 from ai_boardroom.routing import PolicyError, RequestPacer
 
@@ -34,7 +34,7 @@ class PaidPlanTests(unittest.TestCase):
                         "ve kayıp kitap durumunu öğretmenin onayına bırakın.")
             return {"text": text, "actual_model": request["model"], "finish_reason": "stop"}
 
-        return DiscussionWorker(project, self.cfg["personas"], self.cfg["rounds"],
+        return DiscussionEngine(project, self.cfg["personas"], self.cfg["rounds"],
                                 {"openrouter": "local-test"}, queue.Queue(),
                                 summary_provider=self.cfg["summary_provider"], summary_model=self.cfg["summary_model"],
                                 routing_config=self.cfg["routing"], catalog_loader=lambda: self.catalog,
@@ -154,7 +154,7 @@ class PaidPlanTests(unittest.TestCase):
             else:
                 worker.resume()
 
-        worker.round_paused.connect(review)
+        worker.callbacks.on_round_paused = review
         worker.run()
         self.assertEqual(worker.session_status, "completed", worker.last_error)
         self.assertEqual(pauses, [(1, 3, "paused"), (2, 6, "awaiting_plan")])
@@ -164,7 +164,7 @@ class PaidPlanTests(unittest.TestCase):
     def test_two_rounds_share_the_framework_and_call_moderator_once(self):
         self.cfg["routing"]["paid_enabled"] = True
         worker = self.worker()
-        worker.round_paused.connect(lambda _round: worker.resume())
+        worker.callbacks.on_round_paused = lambda _round: worker.resume()
         worker.run()
         self.assertEqual(worker.session_status, "completed", worker.last_error)
         planner, critic = (p["model"] for p in self.cfg["personas"])
@@ -524,7 +524,7 @@ class PaidPlanTests(unittest.TestCase):
             if worker.is_paused:
                 worker.stop()
 
-        worker.round_paused.connect(review)
+        worker.callbacks.on_round_paused = review
         worker.run()
         self.assertEqual(worker.session_status, "completed", worker.last_error)
         self.assertEqual(events, [(1, ["Q1"], 2), (2, [], 3)])
@@ -587,8 +587,8 @@ class PaidPlanTests(unittest.TestCase):
 
         worker = self.worker(request_runner=single_cutoff, require_plan_approval=True,
                              discussion_options={"scale": "individual"})
-        worker.round_paused.connect(lambda _r: (pauses.append((worker.session_status, len(self.calls))),
-                                                worker.request_plan() or worker.stop()))
+        worker.callbacks.on_round_paused = lambda _r: (pauses.append((worker.session_status, len(self.calls))),
+                                                       worker.request_plan() or worker.stop())
         worker.run()
         self.assertEqual(worker.session_status, "completed", worker.last_error)
         self.assertEqual(pauses, [("awaiting_plan", 3)])
@@ -623,7 +623,7 @@ class PaidPlanTests(unittest.TestCase):
             elif not worker.request_plan():
                 worker.stop()
 
-        worker.round_paused.connect(review)
+        worker.callbacks.on_round_paused = review
         worker.run()
         self.assertEqual(worker.session_status, "completed", worker.last_error)
         self.assertEqual(pauses, [("round_incomplete", 3, 1, [critic["name"]], []),
@@ -696,7 +696,7 @@ class PaidPlanTests(unittest.TestCase):
             return {"text": "Kurula yönelik açık görüş.\n---META---\nGÖRÜŞ: Veri | Yerel kayıt | İşletim yükü"}
 
         old = self.worker(request_runner=interrupted_reply, require_plan_approval=True)
-        old.round_paused.connect(lambda _number: old.stop() if old.session_status == "round_incomplete" else old.resume())
+        old.callbacks.on_round_paused = lambda _number: old.stop() if old.session_status == "round_incomplete" else old.resume()
         old.run()
         self.assertEqual(old.session_status, "stopped")
         self.assertEqual([call["model"] for call in self.calls], [first, second, third] * 2)
@@ -722,7 +722,7 @@ class PaidPlanTests(unittest.TestCase):
             elif not worker.request_plan():
                 worker.stop()
 
-        worker.round_paused.connect(review)
+        worker.callbacks.on_round_paused = review
         worker.run()
         self.assertEqual(seen, [(0, ["Planlayıcı"], PAID_PLAN_MODELS - {first})])
         self.assertEqual(worker.session_status, "completed", worker.last_error)
@@ -774,7 +774,7 @@ class PaidPlanTests(unittest.TestCase):
                     if worker.is_paused:
                         worker.stop()
 
-                worker.round_paused.connect(review)
+                worker.callbacks.on_round_paused = review
                 worker.run()
                 self.assertEqual(worker.session_status, "completed", worker.last_error)
                 self.assertEqual(pauses, [(1, "awaiting_plan", 2), (2, "awaiting_plan", 3)])
@@ -801,7 +801,7 @@ class PaidPlanTests(unittest.TestCase):
             else:
                 worker.stop()
 
-        worker.round_paused.connect(review)
+        worker.callbacks.on_round_paused = review
         worker.run()
         self.assertEqual(actions, [True])
         self.assertEqual(worker.last_full_round, 2)
