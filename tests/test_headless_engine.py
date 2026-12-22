@@ -260,6 +260,106 @@ class HeadlessEngineAndWorkerTests(unittest.TestCase):
             self.assertEqual(len(seen["rebuilt"]), 1)
             self.assertGreater(len(seen["routing"]), events_before_retry)
 
+    def test_callback_error_on_routing_event_does_not_trigger_fallback_or_extra_cost(self):
+        from ai_boardroom.orchestrator import DiscussionCallbacks, DiscussionEngine
+        from ai_boardroom.routing import RequestPacer
+
+        with tempfile.TemporaryDirectory(prefix="boardroom-k2-") as tmp:
+            session_dir = Path(tmp)
+            calls = []
+            callback_failures = []
+
+            def runner(**req):
+                calls.append((req["provider"], req["model"]))
+                if req.get("system_prompt") is None:
+                    return {"text": "## Kullan\nSQLite\n## Yap\n1. Kur\n## Yapma\nYok\n## Doğrula\nTest",
+                            "actual_model": req["model"], "cost": 0.01, "finish_reason": "stop"}
+                return {"text": "İlk model yanıtı.\n---META---\nGÖRÜŞ: Depolama | SQLite | Sade",
+                        "actual_model": req["model"], "cost": 0.01, "finish_reason": "stop"}
+
+            def faulty_routing_event(event):
+                if event.get("event") == "success" and event.get("model") == "fake-a":
+                    raise RuntimeError("observer failure on success")
+
+            clock = [1000.0]
+            engine = DiscussionEngine(
+                "K2 callback testi",
+                [{"name": "Mimar", "role": "Mimari", "provider": "openai", "model": "fake-a"}],
+                1,
+                {"openai": "fake-openai", "anthropic": "fake-anthropic"},
+                summary_provider="openai",
+                summary_model="fake-a",
+                session_path=session_dir,
+                routing_config={
+                    "mode": "paid", "paid_enabled": True, "automatic_fallback": True,
+                    "paid_fallbacks": [{"provider": "anthropic", "model": "fake-b"}],
+                    "max_retries": 0, "paid_interval_seconds": 0, "backoff_seconds": 0,
+                },
+                pacer=RequestPacer(clock=lambda: clock[0]),
+                request_runner=runner,
+                callbacks=DiscussionCallbacks(
+                    on_routing_event=faulty_routing_event,
+                    on_callback_error=lambda name, exc: callback_failures.append((name, type(exc).__name__, str(exc))),
+                ),
+            )
+            text, prov, actual = engine._request_with_fallback(
+                "openai", "fake-a", "prompt", system_prompt="sys", purpose="Tur 1 / Mimar", role_name="Mimar"
+            )
+            self.assertIn("İlk model yanıtı.", text)
+            self.assertEqual((prov, actual), ("openai", "fake-a"))
+            self.assertEqual(calls, [("openai", "fake-a")])
+            self.assertEqual(engine.api_errors, [])
+            self.assertEqual(engine.role_models["Mimar"]["actual_model"], "fake-a")
+            total_cost = sum(float(call.get("cost") or 0) for call in engine.api_calls)
+            self.assertAlmostEqual(total_cost, 0.01)
+            self.assertTrue(any(item["callback"] == "on_routing_event" for item in engine.callback_errors))
+            self.assertTrue(any(item[0] == "on_routing_event" and item[1] == "RuntimeError" for item in callback_failures))
+
+    def test_save_summary_result_separates_callback_error_from_disk_rollback(self):
+        from unittest.mock import patch
+        from ai_boardroom.orchestrator import DiscussionCallbacks, DiscussionEngine
+
+        with tempfile.TemporaryDirectory(prefix="boardroom-o1-") as tmp:
+            session_dir = Path(tmp)
+            callback_failures = []
+            engine = DiscussionEngine(
+                "Ö1 özet kayıt testi",
+                [{"name": "Mimar", "role": "Test", "provider": "openai", "model": "fake-a"}],
+                1, {"openai": "fake-key"},
+                summary_provider="openai", summary_model="fake-a",
+                session_path=session_dir,
+            )
+            engine.completed_rounds = 1
+            engine.save_summary_result("Eski özet", "Eski kaynak")
+
+            # Part A: callback error after successful disk write must NOT roll back memory or skip ozet.md.
+            def fail_state(state):
+                raise RuntimeError("observer state error")
+
+            engine.set_callbacks(DiscussionCallbacks(
+                on_state_changed=fail_state,
+                on_callback_error=lambda name, exc: callback_failures.append((name, type(exc).__name__)),
+            ))
+            engine.save_summary_result("Yeni özet", "Yeni kaynak")
+            self.assertEqual(engine.summary_text, "Yeni özet")
+            self.assertEqual(engine.summary_source, "Yeni kaynak")
+            self.assertEqual(engine.session_status, "completed")
+            saved_json = json.loads((session_dir / "transcript.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved_json["summary"], "Yeni özet")
+            self.assertIn("Yeni özet", (session_dir / "ozet.md").read_text(encoding="utf-8"))
+            self.assertTrue(any(item["callback"] == "on_state_changed" for item in engine.callback_errors))
+            self.assertTrue(any(item == ("on_state_changed", "RuntimeError") for item in callback_failures))
+
+            # Part B: actual disk write error must still roll back memory and preserve previous files.
+            with patch("ai_boardroom.orchestrator.save_transcript_json", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    engine.save_summary_result("Bozuk özet", "Bozuk kaynak")
+            self.assertEqual(engine.summary_text, "Yeni özet")
+            self.assertEqual(engine.summary_source, "Yeni kaynak")
+            saved_json_after = json.loads((session_dir / "transcript.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved_json_after["summary"], "Yeni özet")
+            self.assertIn("Yeni özet", (session_dir / "ozet.md").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

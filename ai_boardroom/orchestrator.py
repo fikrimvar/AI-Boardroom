@@ -1,3 +1,4 @@
+import logging
 import re
 import queue
 import threading
@@ -8,6 +9,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from . import api_transport
+
+logger = logging.getLogger(__name__)
 
 from .session_log import (PLAN_BODY_HEADING, PLAN_REVIEW_HEADING, PLAN_SECTION_TITLE,
                           question_answers, save_incomplete_report, save_summary_md, save_transcript_json)
@@ -56,6 +59,15 @@ class DiscussionStopped(Exception):
     pass
 
 
+class CallbackError(RuntimeError):
+    """An observer callback failed; distinct from provider, transport, and disk errors."""
+
+    def __init__(self, callback_name, original):
+        super().__init__(f"Bildirim hatası ({callback_name}): {type(original).__name__}: {original}")
+        self.callback_name = callback_name
+        self.original = original
+
+
 class SummaryFailed(RuntimeError):
     """Public error with a fixed message; SDK errors may contain credentials."""
 
@@ -78,6 +90,7 @@ class DiscussionCallbacks:
     on_session_ended: object = None
     on_state_changed: object = None
     on_routing_event: object = None
+    on_callback_error: object = None
 
 
 class DiscussionEngine:
@@ -138,6 +151,7 @@ class DiscussionEngine:
         self.meta_warnings = []
         self.api_calls = []
         self.api_errors = []
+        self.callback_errors = []
         self._last_call_details = {}
         self.route_policy = RoutePolicy(routing_config, catalog_loader)
         self.routing_config = self.route_policy.config
@@ -239,26 +253,47 @@ class DiscussionEngine:
 
     def _emit(self, name, *args):
         callback = getattr(self.callbacks, name, None)
-        if callback is not None:
+        if callback is None:
+            return True
+        try:
             callback(*args)
+            return True
+        except Exception as exc:
+            record = {"callback": name, "error_type": type(exc).__name__, "message": str(exc)}
+            with self._lock:
+                self.callback_errors.append(record)
+            logger.warning("DiscussionEngine callback '%s' failed (%s): %s", name, type(exc).__name__, exc)
+            error_cb = getattr(self.callbacks, "on_callback_error", None)
+            if error_cb is not None and name != "on_callback_error":
+                try:
+                    error_cb(name, exc)
+                except Exception as cb_exc:
+                    logger.warning("DiscussionEngine callback 'on_callback_error' failed (%s): %s",
+                                   type(cb_exc).__name__, cb_exc)
+            return False
 
-    def checkpoint(self):
+    def _write_checkpoint(self):
         with self._lock:
             state = self.snapshot()
             if self.session_path:
                 save_transcript_json(self.session_path, self.project, self.transcript, **state)
-            self._emit("on_state_changed", state)
+            return state
+
+    def checkpoint(self):
+        state = self._write_checkpoint()
+        self._emit("on_state_changed", state)
 
     def _record(self, entry):
         with self._lock:
             entry.setdefault("message_id", f"M{len(self.transcript) + 1}")
             self.transcript.append(entry)
             try:
-                self.checkpoint()
+                state = self._write_checkpoint()
             except Exception:
                 # Keep even a failed-to-save message visible and available to manual export.
                 self._emit("on_message", entry)
                 raise
+        self._emit("on_state_changed", state)
         self._emit("on_message", entry)
 
     def submit_user_message(self, text, *, objection=False, question=False):
@@ -406,19 +441,26 @@ class DiscussionEngine:
             self.session_status = "failed"
             self.last_error = str(exc)
             self._emit("on_error", self.last_error)
+        except CallbackError as exc:
+            self.session_status = "failed"
+            self.last_error = str(exc)
+            self._emit("on_error", self.last_error)
         except Exception as exc:
             self.session_status = "summary_failed" if self.completed_rounds == self.rounds else "failed"
             self.last_error = f"İşlem başarısız ({type(exc).__name__}); tamamlanan mesajlar korundu."
             self._emit("on_error", self.last_error)
         finally:
             self.accepting_messages = False
+            state = None
             try:
-                self.checkpoint()
+                state = self._write_checkpoint()
                 if self.session_path and self.session_status != "completed":
-                    save_incomplete_report(self.session_path, self.project, self.transcript, self.snapshot())
+                    save_incomplete_report(self.session_path, self.project, self.transcript, state)
             except Exception:
                 self.session_status = "save_failed"
                 self._emit("on_error", "Kayıt diske yazılamadı. Uygulamayı kapatmadan konuşmayı dışa aktarın.")
+            if state is not None:
+                self._emit("on_state_changed", state)
             self._emit("on_session_ended", self.session_status)
 
     def _pause_round(self, round_number, status):
@@ -426,7 +468,10 @@ class DiscussionEngine:
         self.is_paused = True
         self.session_status = status
         self.checkpoint()
-        self._emit("on_round_paused", round_number)
+        if not self._emit("on_round_paused", round_number) and self.is_paused:
+            self.stop()
+            last = self.callback_errors[-1] if self.callback_errors else {"message": "on_round_paused failed"}
+            raise CallbackError("on_round_paused", RuntimeError(last["message"]))
         while self.is_paused:
             self._check_stop()
             self._stop_event.wait(0.05)
@@ -623,15 +668,16 @@ class DiscussionEngine:
             self.session_status = "completed"
             self.last_error = ""
             try:
-                self.checkpoint()
+                state = self._write_checkpoint()
             except Exception:
                 self.summary_text, self.summary_source, self.session_status, self.last_error = previous
                 raise
             if self.session_path:
                 try:
-                    save_summary_md(self.session_path, self.project, self.transcript, summary, source, state=self.snapshot())
+                    save_summary_md(self.session_path, self.project, self.transcript, summary, source, state=state)
                 except OSError:
                     self._emit("on_status", "Plan oturum kaydına yazıldı. Markdown dosyası oluşturulamadı.")
+        self._emit("on_state_changed", state)
 
     def generate_summary_only(self, provider=None, model=None):
         if self.completed_rounds != self.rounds or self.session_status == "review_required":
@@ -1077,7 +1123,8 @@ class DiscussionEngine:
                  "layer": self.routing_config["mode"], **self._request_context, **self._active_route, **details}
         with self._lock:
             self.routing_events.append(event)
-            self.checkpoint()
+            state = self._write_checkpoint()
+        self._emit("on_state_changed", state)
         self._emit("on_routing_event", dict(event))
         return event
 
@@ -1143,7 +1190,7 @@ class DiscussionEngine:
                 self._route_event("success", provider=prov, model=self._actual_model(prov, model), attempt=attempt + 1,
                                   **({"response_detail": response_detail} if response_detail else {}))
                 return text
-            except DiscussionStopped:
+            except (DiscussionStopped, CallbackError):
                 raise
             except Exception as exc:
                 with self._lock:
@@ -1296,7 +1343,7 @@ class DiscussionEngine:
                 self._last_response_info = {**requested, "provider": prov, "model": actual,
                                             "fallback_used": (prov, mid) != (provider, model), "attempts": attempts}
                 return text, prov, actual
-            except (DiscussionStopped, RoleResponseUnavailable):
+            except (DiscussionStopped, CallbackError, RoleResponseUnavailable):
                 raise
             except PolicyError:
                 raise
