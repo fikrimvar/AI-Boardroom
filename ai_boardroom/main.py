@@ -1,20 +1,17 @@
 import sys
 import os
-import html
 from copy import deepcopy
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QUrl, QTimer
-from PyQt6.QtGui import QDesktopServices, QIcon, QTextCursor
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtGui import QDesktopServices, QIcon
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QLineEdit, QTextEdit, QTextBrowser, QPushButton, QComboBox,
-    QMessageBox, QTabWidget, QFileDialog, QFrame, QCheckBox, QDialog, QSizePolicy,
-    QDialogButtonBox, QInputDialog, QStackedWidget, QGridLayout, QMenu
+    QTextBrowser, QPushButton, QComboBox, QMessageBox, QTabWidget,
+    QFileDialog, QFrame, QMenu
 )
 
 from .config import load_config, save_config, SESSIONS_DIR, active_api_keys, PAID_PLAN_MODELS
-from .plan_options import CODE_POLICIES, OUTPUT_LIMITS, PLAN_DETAILS, PROJECT_SCALES, normalize_plan_options
 from .ui.workers import DiscussionWorker, SummaryWorker
 from .session_log import (build_summary_report, build_tracking_html,
                           build_api_html, extract_application_task, extract_plan_review)
@@ -24,19 +21,16 @@ from .session_service import (available_handoff_options, create_discussion_engin
                               validate_summary_retry)
 from .readable_report import load_session_state
 from .routing import DEFAULT_ROUTING
+from .ui.boardroom_ui import BoardroomPanel, EXAMPLE_PROJECT
 from .ui.history_ui import HistoryPanel, open_readable_html_report, save_readable_report
 from .ui.settings_ui import (COLORS, PERSONA_TEMPLATES, PROVIDER_LABELS, PROVIDER_OPTIONS,
                              PersonaRow, SettingsPanel, configure_model_suggestions)
 from .ui.model_ui import ModelLibrary, ModelPicker
-from .ui.activity_ui import ActivityPanel
 from .ui.account_ui import AccountPanel
 from .ui.classroom_style import CLASSROOM_STYLE
 
 APP_ICON = Path(__file__).with_name("assets") / "ai-boardroom.ico"
 WINDOWS_APP_ID = "FikrimVar.AIBoardroom"
-
-EXAMPLE_PROJECT = ("Bir sınıf için ortak kitap ödünç alma düzeni nasıl kurabiliriz? "
-                   "Telefonu olmayan öğrencilerin de kullanabileceği basit bir ilk sürüm önerin.")
 
 
 class MainWindow(QMainWindow):
@@ -60,9 +54,6 @@ class MainWindow(QMainWindow):
         self.last_plan_md = ""
         self._summary_retry_failed = False
         self._persistent_error = ""
-        self.transcript_round = None
-        self.question_headings = {}
-        self.answered_questions = set()
 
         self.tabs = QTabWidget()
         workspace = QWidget()
@@ -179,28 +170,24 @@ class MainWindow(QMainWindow):
 
     def update_classroom_controls(self):
         advanced = self.details_btn.isChecked()
-        starting = self.start_btn.isEnabled()
-        self.start_btn.setVisible(starting)
-        self.continue_btn.setVisible(self.continue_btn.isEnabled())
-        self.stop_btn.setVisible(not starting)
+        panel = self.boardroom_panel
+        starting = panel.start_btn.isEnabled()
+        panel.start_btn.setVisible(starting)
+        panel.continue_btn.setVisible(panel.continue_btn.isEnabled())
+        panel.stop_btn.setVisible(not starting)
         paused = not starting and bool(self.worker and self.worker.is_paused)
         show_output = self.paid_plan_only and (starting or paused)
-        self.topic_panel.setVisible(starting)
-        if starting and self.setup_options.indexOf(self.output_controls) == -1:
-            self.review_status.removeWidget(self.output_controls)
-            self.setup_options.addWidget(self.output_controls, 1, 2, 1, 2)
-        elif not starting and self.review_status.indexOf(self.output_controls) == -1:
-            self.setup_options.removeWidget(self.output_controls)
-            self.review_status.addWidget(self.output_controls)
-        self.project_scale_combo.setEnabled(starting)
-        self.code_policy_combo.setEnabled(starting)
-        self.plan_detail_combo.setEnabled(starting)
-        self.output_controls.setVisible(show_output)
-        self.composer.setVisible(self.send_btn.isEnabled())
-        self.status_label.setVisible(not starting or bool(self.status_label.text()))
-        self.session_location_label.setVisible(advanced and self.worker is not None)
+        panel.topic_panel.setVisible(starting)
+        panel.set_output_controls_location(starting)
+        panel.project_scale_combo.setEnabled(starting)
+        panel.code_policy_combo.setEnabled(starting)
+        panel.plan_detail_combo.setEnabled(starting)
+        panel.output_controls.setVisible(show_output)
+        panel.composer.setVisible(panel.send_btn.isEnabled())
+        panel.status_label.setVisible(not starting or bool(panel.status_label.text()))
+        panel.session_location_label.setVisible(advanced and self.worker is not None)
         mode = getattr(self.worker, "session_status", "")
-        self.export_transcript_btn.setVisible(self.worker is not None and (advanced or mode == "save_failed"))
+        panel.export_transcript_btn.setVisible(self.worker is not None and (advanced or mode == "save_failed"))
         self.retry_summary_btn.setVisible(self.retry_summary_btn.isEnabled()
                                           and (advanced or not self.last_plan_md or mode == "summary_failed"))
 
@@ -208,253 +195,27 @@ class MainWindow(QMainWindow):
         if self.tabs.currentWidget() is not self.boardroom_tab:
             return
         roster = [row.to_dict() for row in self.settings_panel.persona_rows]
-        names = " · ".join(persona["name"] for persona in roster)
         moderator = self.settings_panel.summary_model_input.text().strip() or "Model seçilmedi"
-        self.roster_preview.setText(f"{self.settings_panel.rounds_spin.value()} tur · {names}  |  Başkan · {moderator}")
-        self.roster_preview.setToolTip("\n".join(
-            f"{persona['name']} · {persona['model']}" for persona in roster
-        ))
+        self.boardroom_panel.update_roster_preview(roster, self.settings_panel.rounds_spin.value(), moderator)
 
     def setup_boardroom_tab(self):
-        tab = QWidget()
-        self.boardroom_tab = tab
-        layout = QVBoxLayout(tab)
-        layout.setContentsMargins(14, 8, 14, 8)
-        layout.setSpacing(7)
-
-        self.topic_panel = QFrame()
-        self.topic_panel.setObjectName("topicPanel")
-        topic_layout = QVBoxLayout(self.topic_panel)
-        topic_layout.setContentsMargins(12, 8, 12, 10)
-        self.topic_fields = QWidget()
-        topic_fields = QVBoxLayout(self.topic_fields)
-        topic_fields.setContentsMargins(0, 0, 0, 0)
-        topic_fields.setSpacing(4)
-        topic_layout.addWidget(self.topic_fields)
-        topic_row = QHBoxLayout()
-        topic_title = QLabel("Hangi fikri tartışalım?")
-        topic_title.setObjectName("sectionTitle")
-        topic_row.addWidget(topic_title, 1)
-        self.example_btn = QPushButton("Örnek Fikir")
-        self.example_btn.setToolTip("Konu alanına örnek bir fikir yerleştirir. Tartışmayı Başlat düğmesiyle ilerleyebilirsiniz.")
-        self.example_btn.clicked.connect(self.fill_example_project)
-        topic_row.addWidget(self.example_btn)
-        topic_fields.addLayout(topic_row)
-        self.project_input = QTextEdit()
-        self.project_input.setObjectName("topicInput")
-        self.project_input.setAcceptRichText(False)
-        self.project_input.setAccessibleName("Tartışma konusu")
-        self.project_input.setPlaceholderText("Fikrinizi ve varsa önemli bir kısıtı yazın.")
-        self.project_input.setToolTip("Tartışılacak fikri ve mutlaka uyulması gereken kısıtları yazın. Örn. tek ekran, çevrimdışı.")
-        self.project_input.setFixedHeight(62)
-        topic_fields.addWidget(self.project_input)
-        self.roster_preview = QLabel()
-        self.roster_preview.setObjectName("rosterPreview")
-        self.roster_preview.setTextFormat(Qt.TextFormat.PlainText)
-        self.roster_preview.setWordWrap(True)
-        self.roster_preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        topic_fields.addWidget(self.roster_preview)
-        options = normalize_plan_options(self.cfg.get("discussion_options"))
-        self.setup_options = QGridLayout()
-        self.output_controls = QWidget()
-        output_layout = QHBoxLayout(self.output_controls)
-        output_layout.setContentsMargins(0, 0, 0, 0)
-        self.project_scale_combo = QComboBox()
-        self.code_policy_combo = QComboBox()
-        self.plan_detail_combo = QComboBox()
-        self.output_limit_combo = QComboBox()
-        for index, (combo, label, choices, selected, description, item_help) in enumerate((
-            (self.project_scale_combo, "Proje ölçeği", PROJECT_SCALES, options["scale"],
-             "Önerileri işi üstlenecek ekibin kapasitesine göre ayarlar.", {
-                 "individual": "Bir kişinin kurabileceği ve sürdürebileceği yalın bir ilk sürüm.",
-                 "small_team": "2–5 kişi için iş bölümü ve yönetilebilir bakım yükü.",
-                 "organization": "Gerekli ekip sorumlulukları, güvenlik ve işletim koşulları.",
-             }),
-            (self.code_policy_combo, "Kod örneği", CODE_POLICIES, options["code"],
-             "Tartışmada ve planda kod örneği kullanılıp kullanılmayacağını belirler.", {
-                 "plan_only": "Adımlar ve kararlar düz yazıyla anlatılır.",
-                 "short_example": "Bir kararı açıklamak gerekirse en fazla 10 satırlık tek örnek istenir.",
-             }),
-            (self.plan_detail_combo, "Plan ayrıntısı", PLAN_DETAILS, options["detail"],
-             "Katılımcı yanıtlarının ve nihai planın ayrıntı düzeyini ayarlar.", {
-                 "auto": "Bireysel için Kısa, küçük ekip için Dengeli, kurumsal için Ayrıntılı seçer.",
-                 "short": "Küçük işler için kısa görüşler ve temel adımlar.",
-                 "balanced": "Adımlarla birlikte önemli gerekçeler ve riskler.",
-                 "detailed": "Bağımlılıklar ve seçenekler için daha geniş yanıt bütçesi.",
-             }),
-            (self.output_limit_combo, "Yanıt tavanı", OUTPUT_LIMITS, options["output_limit"],
-             "Ücretli plan kadrosunda her model isteğinin başlangıç çıkış tavanını seçer. Model yanıtı daha kısa bitirebilir.",
-             {value: "Ayrıntıya ve göreve göre tavanı seçer." if not value else
-              f"İlk denemeye en fazla {title} ayırır. Yanıt kesilirse yeniden deneme tavanı artırabilir."
-              for value, title in OUTPUT_LIMITS.items()}),
-        )):
-            field_label = QLabel(label)
-            field_label.setBuddy(combo)
-            combo.setAccessibleName(label)
-            combo.setAccessibleDescription(description)
-            tooltip = description + "\n" + "\n".join(f"{title} · {item_help[value]}" for value, title in choices.items())
-            combo.setToolTip(tooltip)
-            field_label.setToolTip(tooltip)
-            for value, title in choices.items():
-                combo.addItem(title, value)
-                combo.setItemData(combo.count() - 1, item_help[value], Qt.ItemDataRole.ToolTipRole)
-            combo.setCurrentIndex(combo.findData(selected))
-            if combo is self.output_limit_combo:
-                output_layout.addWidget(field_label)
-                output_layout.addWidget(combo, 1)
-            else:
-                row, column = divmod(index, 2)
-                self.setup_options.addWidget(field_label, row, column * 2)
-                self.setup_options.addWidget(combo, row, column * 2 + 1)
-        self.setup_options.addWidget(self.output_controls, 1, 2, 1, 2)
-        self.setup_options.setColumnStretch(1, 1)
-        self.setup_options.setColumnStretch(3, 1)
-        topic_layout.addLayout(self.setup_options)
-        layout.addWidget(self.topic_panel)
-
-        self.activity_panel = ActivityPanel()
-        self.activity_panel.notification.connect(self.on_activity_notification)
-        self.activity_panel.skip_requested.connect(self.on_skip_model)
-        self.activity_panel.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
-        layout.addWidget(self.activity_panel)
-        self.activity_panel.hide()
-
-        self.discussion_stack = QStackedWidget()
-        self.empty_discussion = QFrame()
-        self.empty_discussion.setObjectName("emptyDiscussion")
-        empty_layout = QVBoxLayout(self.empty_discussion)
-        empty_layout.setContentsMargins(16, 12, 16, 12)
-        empty_layout.addStretch(1)
-        empty_caption = QLabel("Katılımcı görüşleri burada görünecek.")
-        empty_caption.setObjectName("quiet")
-        empty_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty_layout.addWidget(empty_caption, alignment=Qt.AlignmentFlag.AlignHCenter)
-        empty_layout.addStretch(1)
-        self.discussion_stack.addWidget(self.empty_discussion)
-        self.transcript_view = QTextBrowser()
-        self.transcript_view.setObjectName("readingView")
-        self.transcript_view.setPlaceholderText("Katılımcıların yanıtları burada görünecek.")
-        self.transcript_view.document().setDocumentMargin(14)
-        self.transcript_view.setMinimumHeight(72)
-        self.discussion_stack.addWidget(self.transcript_view)
-        layout.addWidget(self.discussion_stack, 1)
-
-        self.review_status = QHBoxLayout()
-        self.status_label = QLabel()
-        self.status_label.setObjectName("quiet")
-        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.status_label.setWordWrap(True)
-        self.review_status.addWidget(self.status_label, 1)
-        layout.addLayout(self.review_status)
-        self.layer_status_label = QLabel("Kullanım katmanı: Ücretsiz")
-        self.session_location_label = QLabel(f"Kayıt kökü: {SESSIONS_DIR}")
-        self.session_location_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.session_location_label.setWordWrap(True)
-        layout.addWidget(self.session_location_label)
-
-        self.composer = QWidget()
-        input_row = QHBoxLayout(self.composer)
-        input_row.setContentsMargins(0, 0, 0, 0)
-        self.user_input = QLineEdit()
-        self.user_input.setPlaceholderText("Not, soru veya itiraz yazın…")
-        self.user_input.setAccessibleName("Tartışmaya müdahale")
-        self.user_input.setToolTip("Katılımcıların değerlendirmesini istediğiniz bir not, kısıt veya itiraz yazın.")
-        self.user_input.returnPressed.connect(self.on_send_user_msg)
-        send_btn = QPushButton("Gönder")
-        send_btn.setToolTip("Mesajı sıradaki modele iletir. Soru işaretiyle biten mesajlar takip edilir.\n"
-                            "Bir öneriyi güncellemek için GÜNCELLE: D1 | yeni öneri | gerekçe biçimini kullanın.")
-        self.send_btn = send_btn
-        send_btn.setEnabled(False)
-        send_btn.clicked.connect(self.on_send_user_msg)
-        self.question_btn = QPushButton("Soru Sor")
-        self.question_btn.setToolTip("Mesajı numaralı bir kullanıcı sorusu olarak kaydeder. Soru işareti yazmanız gerekmez.")
-        self.question_btn.setEnabled(False)
-        self.question_btn.clicked.connect(lambda: self.on_send_user_msg(question=True))
-        self.objection_btn = QPushButton("İtiraz Gönder")
-        self.objection_btn.setToolTip("Mesajı takip edilecek bir itiraz olarak kaydeder ve ilgili model yanıtlarını buna bağlar.")
-        self.objection_btn.setEnabled(False)
-        self.objection_btn.clicked.connect(lambda: self.on_send_user_msg(objection=True))
-        input_row.addWidget(self.user_input)
-        input_row.addWidget(send_btn)
-        input_row.addWidget(self.question_btn)
-        input_row.addWidget(self.objection_btn)
-        layout.addWidget(self.composer)
-
-        self.plan_actions = QWidget()
-        plan_layout = QVBoxLayout(self.plan_actions)
-        plan_layout.setContentsMargins(0, 0, 0, 0)
-        plan_layout.setSpacing(4)
-        plan_row = QHBoxLayout()
-        plan_layout.addLayout(plan_row)
-        self.plan_format_label = QLabel("Plan biçimi")
-        self.plan_format_input = QLineEdit()
-        self.plan_format_input.setPlaceholderText("İsteğe bağlı")
-        self.plan_format_input.setAccessibleName("Plan biçimi")
-        format_help = ("Nihai planın nasıl sunulacağını yazın. Örn. tek paragraf veya üç maddelik kontrol listesi. "
-                       "Boş bırakılırsa standart uygulama planı hazırlanır.")
-        self.plan_format_label.setBuddy(self.plan_format_input)
-        self.plan_format_label.setToolTip(format_help)
-        self.plan_format_input.setToolTip(format_help)
-        self.plan_format_input.setAccessibleDescription(format_help)
-        self.plan_format_input.setMaxLength(240)
-        self.prepare_plan_btn = QPushButton("Planı Hazırla")
-        self.prepare_plan_btn.setObjectName("primary")
-        self.prepare_plan_btn.setToolTip("Tartışma kayıtlarını ve varsa biçim notunu moderatöre gönderip nihai planı hazırlar.")
-        self.prepare_plan_btn.clicked.connect(self.on_prepare_plan)
-        self.extra_round_btn = QPushButton("Ek Tur Aç…")
-        self.extra_round_btn.setToolTip("Ek soru veya görev yazabilir ve bu turda yanıt verecek rolleri seçebilirsiniz.")
-        self.extra_round_btn.clicked.connect(self.on_extra_round)
-        plan_row.addWidget(self.plan_format_label)
-        plan_row.addWidget(self.plan_format_input, 1)
-        plan_row.addWidget(self.prepare_plan_btn)
-        plan_row.addWidget(self.extra_round_btn)
-        self.plan_format_hint = QLabel("Planın sunumunu tarif edin. Örn. tek paragraf veya üç maddelik kontrol listesi.")
-        self.plan_format_hint.setObjectName("quiet")
-        self.plan_format_hint.setWordWrap(True)
-        plan_layout.addWidget(self.plan_format_hint)
-        self.plan_actions.hide()
-        layout.addWidget(self.plan_actions)
-
-        btn_row = QHBoxLayout()
-        self.start_btn = QPushButton("Tartışmayı Başlat")
-        self.start_btn.setObjectName("primary")
-        self.start_btn.setToolTip("Konu ve seçimlerinizle ilk tartışma turunu başlatır.")
-        self.start_btn.clicked.connect(self.on_start)
-        self.continue_btn = QPushButton("Sonraki Tura Geç")
-        self.continue_btn.setObjectName("primary")
-        self.continue_btn.clicked.connect(self.on_continue)
-        self.continue_btn.setEnabled(False)
-        self.handoff_btn = QPushButton("Modeli Devret…")
-        self.handoff_btn.setToolTip("Yanıtı eksik bir rol için uygun başka bir model seçmenizi sağlar.")
-        self.handoff_btn.clicked.connect(self.on_model_handoff)
-        self.handoff_btn.hide()
-        self.stop_btn = QPushButton("Durdur")
-        self.stop_btn.setToolTip("Oturumu durdurur ve o ana kadar alınan yanıtları kayıtta tutar.")
-        self.stop_btn.clicked.connect(self.on_stop)
-        self.stop_btn.setEnabled(False)
-        btn_row.addWidget(self.continue_btn)
-        btn_row.addWidget(self.handoff_btn)
-        btn_row.addWidget(self.stop_btn)
-        self.export_transcript_btn = QPushButton("Konuşmayı Dışa Aktar")
-        self.export_transcript_btn.setToolTip("Bu oturumda şimdiye kadar yapılan konuşmayı dosyaya kaydeder.")
-        self.export_transcript_btn.clicked.connect(self.on_export_transcript)
-        btn_row.addWidget(self.export_transcript_btn)
-        btn_row.addStretch(1)
-        btn_row.addWidget(self.layer_status_label)
-        btn_row.addWidget(self.start_btn)
-        layout.addLayout(btn_row)
-
-        index = self.tabs.addTab(tab, "Tartışma")
+        self.boardroom_panel = BoardroomPanel(self.cfg.get("discussion_options"), SESSIONS_DIR, parent=self)
+        self.boardroom_tab = self.boardroom_panel
+        self.boardroom_panel.start_requested.connect(self.on_start)
+        self.boardroom_panel.continue_requested.connect(self.on_continue)
+        self.boardroom_panel.stop_requested.connect(self.on_stop)
+        self.boardroom_panel.handoff_requested.connect(self.on_model_handoff)
+        self.boardroom_panel.export_transcript_requested.connect(self.on_export_transcript)
+        self.boardroom_panel.prepare_plan_requested.connect(self.on_prepare_plan)
+        self.boardroom_panel.extra_round_requested.connect(self.on_extra_round)
+        self.boardroom_panel.send_message_requested.connect(
+            lambda objection, question: self.on_send_user_msg(objection=objection, question=question)
+        )
+        self.boardroom_panel.output_limit_changed.connect(self.update_output_retry_labels)
+        self.boardroom_panel.activity_notification.connect(self.on_activity_notification)
+        self.boardroom_panel.skip_model_requested.connect(self.on_skip_model)
+        index = self.tabs.addTab(self.boardroom_panel, "Tartışma")
         self.tabs.setTabToolTip(index, "Konuyu girin, katılımcı görüşlerini izleyin ve planı ne zaman isteyeceğinize karar verin.")
-
-    def fill_example_project(self):
-        current = self.project_input.toPlainText().strip()
-        if current and current != EXAMPLE_PROJECT:
-            answer = QMessageBox.question(self, "Örnek fikir", "Yazdığınız konunun yerine örnek fikir eklensin mi?")
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-        self.project_input.setPlainText(EXAMPLE_PROJECT)
-        self.project_input.setFocus()
 
     def setup_summary_tab(self):
         tab = QWidget()
@@ -483,7 +244,6 @@ class MainWindow(QMainWindow):
         self.retry_summary_btn.setToolTip("Aynı tartışma kayıtlarıyla moderatöre yeni bir plan isteği gönderir.")
         self.retry_summary_btn.setEnabled(False)
         self.retry_summary_btn.clicked.connect(self.on_retry_summary)
-        self.output_limit_combo.currentIndexChanged.connect(self.update_output_retry_labels)
         btn_row.addWidget(self.retry_summary_btn)
         self.full_report_btn = QPushButton("Tam Raporu Göster")
         self.full_report_btn.setToolTip("Uygulama planı ile konuşma, müzakere ve API kayıtlarını içeren tam rapor arasında geçiş yapar.")
@@ -612,7 +372,7 @@ class MainWindow(QMainWindow):
     def update_api_readiness(self):
         if self._busy():
             return
-        self.layer_status_label.setText(self.settings_panel.readiness_text())
+        self.boardroom_panel.layer_status_label.setText(self.settings_panel.readiness_text())
 
     def on_usage_mode_changed(self):
         self.update_api_readiness()
@@ -636,24 +396,17 @@ class MainWindow(QMainWindow):
         account_source.blockSignals(previous)
 
     def show_discussion_options(self, options):
-        for combo, name in ((self.project_scale_combo, "scale"), (self.code_policy_combo, "code"),
-                            (self.plan_detail_combo, "detail"), (self.output_limit_combo, "output_limit")):
-            combo.setCurrentIndex(combo.findData(options[name]))
+        self.boardroom_panel.show_discussion_options(options)
 
     def collect_settings(self):
         self.settings_panel.paid_plan_only = self.paid_plan_only
-        discussion_options = {
-            "scale": self.project_scale_combo.currentData(),
-            "code": self.code_policy_combo.currentData(),
-            "detail": self.plan_detail_combo.currentData(),
-            "output_limit": self.output_limit_combo.currentData(),
-        }
-        self.settings_panel.write_to_config(self.cfg, self.model_library.custom_models, discussion_options)
+        self.settings_panel.write_to_config(self.cfg, self.model_library.custom_models,
+                                            self.boardroom_panel.discussion_options())
 
     def dismiss_startup_recovery(self):
         self.recovery_banner.hide()
         self.tabs.setCurrentWidget(self.boardroom_tab)
-        self.project_input.setFocus()
+        self.boardroom_panel.project_input.setFocus()
 
     def _show_validation_issue(self, issue):
         QMessageBox.warning(self, issue.title, issue.message)
@@ -674,7 +427,7 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError, TypeError, KeyError):
             QMessageBox.warning(self, "Oturum kaydı", "Yarım oturum geçerli bir çalışma kaydı olarak açılamadı.")
             return
-        self.project_input.setPlainText(worker.project)
+        self.boardroom_panel.project_input.setPlainText(worker.project)
         self.show_discussion_options(options)
         self.launch_discussion(worker)
 
@@ -726,61 +479,6 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Başarılı", "Ayarlar kaydedildi. Ücretsiz ve ücretli anahtarlar ayrı tutulur.")
         return True
 
-    def append_message(self, entry):
-        round_number = entry.get("round")
-        if round_number and round_number != self.transcript_round:
-            self.transcript_view.append(f"<h3 style='color:#102b3d'>Tur {html.escape(str(round_number))}</h3>")
-            self.transcript_round = round_number
-
-        color = "#888888"
-        model_txt = ""
-        if entry["speaker"] == "Sen":
-            color = "#444444"
-        else:
-            idx_map = {persona["name"]: i for i, persona in enumerate(self.worker.personas)}
-            if entry["speaker"] in idx_map:
-                color = COLORS[idx_map[entry["speaker"]] % len(COLORS)]
-            if entry.get("model"):
-                prov_label = PROVIDER_LABELS.get(entry.get("provider", ""), entry.get("provider", ""))
-                model_txt = f" <span style='color:#496174'>· {html.escape(prov_label)} / {html.escape(entry['model'])}</span>"
-
-        references = " · ".join(entry[key] for key in ("message_id", "user_question_id", "user_objection_id") if entry.get(key))
-        header = f"<b style='color:{color}'>{html.escape(entry['speaker'])}</b>{model_txt}"
-        if references:
-            header += f" <span style='color:#496174'>· {html.escape(references)}</span>"
-        self.transcript_view.append(f"<p style='margin-top:9px; margin-bottom:2px'>{header}</p>")
-        question_id = entry.get("user_question_id")
-        if question_id:
-            block = self.transcript_view.document().lastBlock()
-            heading_end = QTextCursor(block)
-            heading_end.movePosition(QTextCursor.MoveOperation.EndOfBlock)
-            self.question_headings[question_id] = (block, heading_end.positionInBlock())
-            self.update_question_heading(question_id)
-
-        route_note = ""
-        if entry.get("fallback_used"):
-            requested = html.escape(entry.get("requested_model", "bilinmiyor"))
-            route_note = f"<br><small>İstenen: {requested} → Yedek model yanıtladı; ajan rolü korundu.</small>"
-        if entry.get("model_handoff"):
-            handoff = entry["model_handoff"]
-            old = html.escape(handoff["from"]["actual_model"])
-            new = html.escape(handoff["to"]["actual_model"])
-            route_note = f"<br><small>Kullanıcı seçimiyle model devri: {old} → {new}</small>"
-        body = html.escape(entry["text"]).replace("\n", "<br>")
-        rendered_html = f"<p style='margin-top:2px; margin-bottom:10px'>{body}{route_note}</p>"
-        self.transcript_view.append(rendered_html)
-
-    def update_question_heading(self, question_id):
-        block, offset = self.question_headings[question_id]
-        cursor = QTextCursor(block)
-        cursor.setPosition(block.position() + offset)
-        cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
-        cursor.removeSelectedText()
-        answered = question_id in self.answered_questions
-        status = "Yanıtlandı" if answered else "Yanıt bekliyor"
-        color = "#08685e" if answered else "#714709"
-        cursor.insertHtml(f"&nbsp;·&nbsp;<b style='color:{color}'>{status}</b>")
-
     def on_export_transcript(self):
         if not self.worker:
             return
@@ -797,7 +495,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Dışa aktarma", "Dosya yazılamadı; farklı bir kayıt konumu seçin.")
 
     def on_send_user_msg(self, *, objection=False, question=False):
-        text = self.user_input.text().strip()
+        text = self.boardroom_panel.user_input.text().strip()
         if not text:
             return
         if not self.worker or not self.worker.accepting_messages:
@@ -805,7 +503,7 @@ class MainWindow(QMainWindow):
             return
         try:
             if self.worker.submit_user_message(text, objection=objection, question=question):
-                self.user_input.clear()
+                self.boardroom_panel.user_input.clear()
         except Exception:
             QMessageBox.critical(self, "Kayıt hatası", "Mesaj kaydedilemedi. Tartışmayı durdurun.")
             self.on_stop()
@@ -813,10 +511,10 @@ class MainWindow(QMainWindow):
     def on_start(self):
         if self._busy():
             return
-        project = self.project_input.toPlainText().strip()
+        project = self.boardroom_panel.project_input.toPlainText().strip()
         if issue := validate_project(project):
             self._show_validation_issue(issue)
-            self.project_input.setFocus()
+            self.boardroom_panel.project_input.setFocus()
             return
         personas = [row.to_dict() for row in self.settings_panel.persona_rows]
         if issue := validate_participants(personas):
@@ -837,16 +535,10 @@ class MainWindow(QMainWindow):
         return True
 
     def launch_discussion(self, worker):
+        panel = self.boardroom_panel
         self.worker = worker
         self.recovery_banner.hide()
-        self.transcript_round = None
-        self.question_headings.clear()
-        self.answered_questions = {q["id"] for q in worker.snapshot()["questions"]
-                                   if q["from"] == "Sen" and q["status"] == "answered"}
-        self.transcript_view.clear()
-        for entry in worker.transcript:
-            self.append_message(entry)
-        self.discussion_stack.setCurrentWidget(self.transcript_view)
+        panel.reset_for_session(worker)
         self.last_summary_md = ""
         self.last_plan_md = ""
         self.plan_review_label.hide()
@@ -856,50 +548,44 @@ class MainWindow(QMainWindow):
         self.readable_report_btn.setEnabled(False)
         self.export_btn.setEnabled(False)
         self.summary_view.clear()
-        self.plan_actions.hide()
-        self.plan_format_input.setText(worker.plan_format_note)
         self.plan_status_label.setText("Katılımcılar görüşlerini paylaşıyor. Turlar tamamlandığında planı isteyebilirsiniz.")
         self.session_dir = worker.session_path
-        self.session_location_label.setText(f"Bu oturumun kaydı: {self.session_dir}")
         self.activity_alert.hide()
         self._persistent_error = ""
-        self.activity_panel.begin()
-        self.activity_panel.show()
 
-        self.worker.message_ready.connect(self.append_message)
-        self.worker.status.connect(self.status_label.setText)
+        self.worker.message_ready.connect(panel.append_message)
+        self.worker.status.connect(panel.status_label.setText)
         self.worker.round_paused.connect(self.on_round_paused)
         self.worker.finished_all.connect(self.on_finished)
         self.worker.error.connect(self.on_error)
         self.worker.finished.connect(self.on_worker_finished)
         self.worker.state_changed.connect(self.on_state_changed)
         self.worker.routing_event.connect(self.on_route_activity)
-        self.send_btn.setEnabled(True)
-        self.question_btn.setEnabled(True)
-        self.objection_btn.setEnabled(True)
+        panel.set_composer_enabled(True)
         self.retry_summary_btn.setEnabled(False)
-        self.project_input.setReadOnly(True)
+        panel.project_input.setReadOnly(True)
         self.history_panel.delete_history_btn.setEnabled(False)
         self.history_panel.resume_history_btn.setEnabled(False)
 
-        self.start_btn.setEnabled(False)
-        self.continue_btn.setText("Sonraki Tura Geç")
-        self.continue_btn.setEnabled(False)
-        self.stop_btn.setEnabled(True)
+        panel.start_btn.setEnabled(False)
+        panel.continue_btn.setText("Sonraki Tura Geç")
+        panel.continue_btn.setEnabled(False)
+        panel.stop_btn.setEnabled(True)
         self.tabs.setCurrentWidget(self.boardroom_tab)
         self.update_classroom_controls()
         self.worker.start()
 
     def on_round_paused(self, rnd):
+        panel = self.boardroom_panel
         awaiting_plan = bool(self.worker and self.worker.session_status == "awaiting_plan")
         focus_plan = (awaiting_plan and self.tabs.currentWidget() is self.boardroom_tab
-                      and self.focusWidget() in (None, self.continue_btn, self.stop_btn))
+                      and self.focusWidget() in (None, panel.continue_btn, panel.stop_btn))
         if self.worker and self.worker.is_stopping():
-            self.continue_btn.setEnabled(False)
-            self.plan_actions.hide()
+            panel.continue_btn.setEnabled(False)
+            panel.plan_actions.hide()
             self.update_classroom_controls()
-            self.handoff_btn.hide()
-            self.activity_panel.stopping()
+            panel.handoff_btn.hide()
+            panel.activity_panel.stopping()
             return
         missing = self.worker.missing_round_roles() if self.worker else []
         reason = ""
@@ -910,9 +596,9 @@ class MainWindow(QMainWindow):
             last_gap = next((gap for gap in reversed(gaps)
                              if gap["round"] == rnd and gap["speaker"] in missing and not gap["recovered_by"]), None)
             reason = last_gap["reason"] if last_gap else ""
-        self.activity_panel.pause(rnd, missing, reason, can_handoff=can_handoff, awaiting_plan=awaiting_plan)
-        self.continue_btn.setText("Eksik Yanıtları Dene" if missing else "Sonraki Tura Geç")
-        self.continue_btn.setToolTip(
+        panel.activity_panel.pause(rnd, missing, reason, can_handoff=can_handoff, awaiting_plan=awaiting_plan)
+        panel.continue_btn.setText("Eksik Yanıtları Dene" if missing else "Sonraki Tura Geç")
+        panel.continue_btn.setToolTip(
             "Yalnızca eksik rolleri çağırır. Takip kaydı hatasında açık görüş ister. Kesilen yanıtta token tavanını genişletir."
             if missing else "Bu turdaki görüşleri ve notlarınızı kullanarak sıradaki turu başlatır."
         )
@@ -927,33 +613,34 @@ class MainWindow(QMainWindow):
             status = "Eksik Yanıtları Dene ile bu turda yanıtı eksik kalan modelleri yeniden çağırabilirsiniz."
         else:
             status = f"Tur {rnd} tamamlandı. Sonraki Tura Geç'e basın."
-        self.status_label.setText(status)
-        self.continue_btn.setEnabled(not awaiting_plan)
-        self.plan_actions.setVisible(awaiting_plan)
-        self.handoff_btn.setVisible(can_handoff)
+        panel.status_label.setText(status)
+        panel.continue_btn.setEnabled(not awaiting_plan)
+        panel.plan_actions.setVisible(awaiting_plan)
+        panel.handoff_btn.setVisible(can_handoff)
         self.update_output_retry_labels()
         self.update_classroom_controls()
         if focus_plan:
-            self.prepare_plan_btn.setFocus(Qt.FocusReason.OtherFocusReason)
+            panel.prepare_plan_btn.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def update_output_retry_labels(self):
         worker = self.worker
         if not worker or not self.paid_plan_only:
             return
-        limit = self.output_limit_combo.currentData()
+        panel = self.boardroom_panel
+        limit = panel.output_limit_combo.currentData()
         provider = self.settings_panel.summary_provider_combo.currentData()
         model = self.settings_panel.summary_model_input.text().strip()
         role_increases, growth = output_retry_increases(
             worker, limit, provider, model,
-            include_missing=self.continue_btn.isEnabled(),
+            include_missing=panel.continue_btn.isEnabled(),
             include_summary=self.retry_summary_btn.isEnabled(),
         )
-        if self.continue_btn.isEnabled() and worker.missing_round_roles():
+        if panel.continue_btn.isEnabled() and worker.missing_round_roles():
             increases = [f"{name} · {before:,} → {after:,} token".replace(",", ".") for name, before, after in role_increases]
-            self.continue_btn.setText("Tavanı Artır ve Dene" if increases else "Eksik Yanıtları Dene")
+            panel.continue_btn.setText("Tavanı Artır ve Dene" if increases else "Eksik Yanıtları Dene")
             if increases:
-                self.continue_btn.setToolTip("Yalnızca eksik roller çağrılır.\n" + "\n".join(increases))
-                self.status_label.setText("Yanıt token sınırında kesildi. " + " · ".join(increases))
+                panel.continue_btn.setToolTip("Yalnızca eksik roller çağrılır.\n" + "\n".join(increases))
+                panel.status_label.setText("Yanıt token sınırında kesildi. " + " · ".join(increases))
         self.retry_summary_btn.setText("Tavanı Artır ve Planı Dene" if growth else "Planı Yeniden Oluştur")
         self.retry_summary_btn.setToolTip(
             f"Plan tavanı {growth[0]:,} → {growth[1]:,} token olur.".replace(",", ".") if growth else
@@ -968,49 +655,40 @@ class MainWindow(QMainWindow):
         choices = self.available_model_handoffs()
         if not choices:
             return
-        targets = list(choices)
-        if len(targets) == 1:
-            speaker = targets[0]
-        else:
-            speaker, approved = QInputDialog.getItem(self, "Modeli Devret", "Yanıtı eksik rol:", targets, 0, False)
-            if not approved:
-                return
-        entries = choices[speaker]
-        previous = worker.role_models[speaker]["actual_model"]
-        picker = ModelPicker(entries, worker.routing_config["mode"], self)
-        picker.setWindowTitle(f"Modeli Devret · {speaker}")
-        picker.note.setText(f"Sabit model: {previous}. Seçtiğiniz aday bir kez denenir. Geçerli yanıt gelirse rolü devralır.")
-        buttons = picker.findChild(QDialogButtonBox)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Seçilen Modeli Dene")
-        if picker.exec() == QDialog.DialogCode.Accepted and picker.selected:
-            worker.set_output_limit(self.output_limit_combo.currentData())
-            if worker.request_handoff(speaker, picker.selected):
-                self.activity_panel.begin(f"{speaker} için seçilen model deneniyor…", clear=False)
-                self.continue_btn.setEnabled(False)
-                self.handoff_btn.hide()
+        panel = self.boardroom_panel
+        selection = panel.ask_model_handoff(choices, worker.role_models, worker.routing_config["mode"])
+        if selection is not None:
+            speaker, selected = selection
+            worker.set_output_limit(panel.output_limit_combo.currentData())
+            if worker.request_handoff(speaker, selected):
+                panel.activity_panel.begin(f"{speaker} için seçilen model deneniyor…", clear=False)
+                panel.continue_btn.setEnabled(False)
+                panel.handoff_btn.hide()
                 self.update_classroom_controls()
             else:
                 QMessageBox.information(self, "Modeli Devret", "Bu rol veya model artık devir için uygun değil.")
 
     def on_continue(self):
-        if not self.worker or not self.continue_btn.isEnabled():
+        panel = self.boardroom_panel
+        if not self.worker or not panel.continue_btn.isEnabled():
             return
         retry = self.worker and self.worker.session_status == "round_incomplete"
-        self.activity_panel.begin("Bu turun eksik yanıtları yeniden deneniyor..." if retry
-                                  else "Sonraki tur hazırlanıyor...", clear=False)
-        self.continue_btn.setEnabled(False)
-        self.handoff_btn.hide()
+        panel.activity_panel.begin("Bu turun eksik yanıtları yeniden deneniyor..." if retry
+                                   else "Sonraki tur hazırlanıyor...", clear=False)
+        panel.continue_btn.setEnabled(False)
+        panel.handoff_btn.hide()
         if self.worker:
-            self.worker.set_output_limit(self.output_limit_combo.currentData())
+            self.worker.set_output_limit(panel.output_limit_combo.currentData())
             self.worker.resume()
         self.update_classroom_controls()
 
     def on_prepare_plan(self):
         worker = self.worker
+        panel = self.boardroom_panel
         if not worker or worker.session_status != "awaiting_plan":
             return
         if worker.has_pending_user_messages():
-            self.status_label.setText("Son müdahaleniz henüz değerlendirilmedi. Ek Tur Aç ile ilgili rollere iletin.")
+            panel.status_label.setText("Son müdahaleniz henüz değerlendirilmedi. Ek Tur Aç ile ilgili rollere iletin.")
             return
         pending_questions = worker.unanswered_user_question_ids()
         if pending_questions:
@@ -1022,53 +700,27 @@ class MainWindow(QMainWindow):
             )
             if reply != QMessageBox.StandardButton.Yes:
                 return
-        worker.set_output_limit(self.output_limit_combo.currentData())
-        if worker.request_plan(self.plan_format_input.text(), allow_unanswered_questions=bool(pending_questions)):
-            self.plan_actions.hide()
-            self.send_btn.setEnabled(False)
-            self.question_btn.setEnabled(False)
-            self.objection_btn.setEnabled(False)
+        worker.set_output_limit(panel.output_limit_combo.currentData())
+        if worker.request_plan(panel.plan_format_input.text(), allow_unanswered_questions=bool(pending_questions)):
+            panel.plan_actions.hide()
+            panel.set_composer_enabled(False)
             self.update_classroom_controls()
             self.plan_status_label.setText("Moderatör uygulama planını hazırlıyor.")
-            self.activity_panel.begin("Moderatör isteği hazırlanıyor…", clear=False)
+            panel.activity_panel.begin("Moderatör isteği hazırlanıyor…", clear=False)
 
     def on_extra_round(self):
         worker = self.worker
+        panel = self.boardroom_panel
         if not worker or worker.session_status != "awaiting_plan":
             return
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Ek Tur Aç")
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel("Bu turda yanıt verecek rolleri seçin."))
-        roles = {}
-        for persona in worker.personas:
-            role = QCheckBox(persona["name"])
-            role.setChecked(True)
-            roles[persona["name"]] = role
-            layout.addWidget(role)
-        instruction = QLineEdit()
-        instruction.setAccessibleName("Ek tur sorusu")
-        instruction.setPlaceholderText("Kısa soru veya görev (isteğe bağlı)")
-        instruction.setToolTip("Yazdığınız soru veya görev bu ek turda yalnızca seçili rollere gönderilir.")
-        instruction.setMaxLength(400)
-        layout.addWidget(instruction)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        start = buttons.button(QDialogButtonBox.StandardButton.Ok)
-        start.setText("Ek Turu Başlat")
-        start.setToolTip("İşaretli roller için yeni turu başlatır.")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Vazgeç")
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        for role in roles.values():
-            role.toggled.connect(lambda: start.setEnabled(any(check.isChecked() for check in roles.values())))
-        layout.addWidget(buttons)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            selected = [name for name, role in roles.items() if role.isChecked()]
-            worker.set_output_limit(self.output_limit_combo.currentData())
-            if worker.request_extra_round(selected, instruction.text()):
-                self.plan_actions.hide()
+        selection = panel.ask_extra_round(worker.personas)
+        if selection is not None:
+            selected, instruction = selection
+            worker.set_output_limit(panel.output_limit_combo.currentData())
+            if worker.request_extra_round(selected, instruction):
+                panel.plan_actions.hide()
                 self.plan_status_label.setText("Ek tur tamamlandığında planı isteyebilirsiniz.")
-                self.activity_panel.begin("Seçilen rollerin ek turu hazırlanıyor…", clear=False)
+                panel.activity_panel.begin("Seçilen rollerin ek turu hazırlanıyor…", clear=False)
                 self.update_classroom_controls()
 
     def _busy(self):
@@ -1076,28 +728,28 @@ class MainWindow(QMainWindow):
                     (self.summary_worker and self.summary_worker.isRunning()))
 
     def on_stop(self):
+        panel = self.boardroom_panel
         if self.worker:
             self.worker.stop()
-        self.stop_btn.setEnabled(False)
-        self.continue_btn.setEnabled(False)
-        self.plan_actions.hide()
-        self.handoff_btn.hide()
-        self.send_btn.setEnabled(False)
-        self.question_btn.setEnabled(False)
-        self.objection_btn.setEnabled(False)
+        panel.stop_btn.setEnabled(False)
+        panel.continue_btn.setEnabled(False)
+        panel.plan_actions.hide()
+        panel.handoff_btn.hide()
+        panel.set_composer_enabled(False)
         self.cancel_decision_btn.setEnabled(False)
-        self.status_label.setText("Durdurma istendi; istemci isteği güvenle kapatılıyor...")
-        self.activity_panel.stopping()
+        panel.status_label.setText("Durdurma istendi; istemci isteği güvenle kapatılıyor...")
+        panel.activity_panel.stopping()
         self.update_classroom_controls()
         self.show_activity_alert("Durdurma istendi. Yeni model denenmeyecek; istemci isteği kapatılıyor.", "warning")
 
     def on_skip_model(self):
-        request_id = self.activity_panel.current_request_id
+        activity = self.boardroom_panel.activity_panel
+        request_id = activity.current_request_id
         if self.worker and request_id and self.worker.request_skip_current_model(request_id):
-            self.activity_panel.skipping()
+            activity.skipping()
             self.show_activity_alert("Bu model atlanıyor. Mevcut istek kapatıldıktan sonra sıradaki uygun model denenecek.", "warning")
         else:
-            self.activity_panel.skip_button.setEnabled(False)
+            activity.skip_button.setEnabled(False)
             self.show_activity_alert("Bu istek zaten sona erdi veya değişti; güncel model bildirimi bekleniyor.", "info")
 
     def show_activity_alert(self, text, tone="warning"):
@@ -1123,21 +775,15 @@ class MainWindow(QMainWindow):
             self.show_activity_alert(text, tone)
 
     def on_route_activity(self, event):
-        self.activity_panel.handle_event({**event, "total_rounds": self.worker.rounds})
+        self.boardroom_panel.activity_panel.handle_event({**event, "total_rounds": self.worker.rounds})
 
     def on_state_changed(self, state):
-        answered = {q["id"] for q in state.get("questions", [])
-                    if q["from"] == "Sen" and q["status"] == "answered"}
-        changed = self.answered_questions ^ answered
-        self.answered_questions = answered
-        for question_id in changed & self.question_headings.keys():
-            self.update_question_heading(question_id)
+        panel = self.boardroom_panel
+        panel.sync_answered_questions(state)
         self.api_view.setHtml(build_api_html(state))
         if self._busy():
-            self.layer_status_label.setText("Bu oturum: " + ("Ücretsiz OpenRouter" if state.get("usage_mode") == "free" else "Ücretli / diğer API"))
-        self.send_btn.setEnabled(bool(self.worker and self.worker.accepting_messages))
-        self.question_btn.setEnabled(self.send_btn.isEnabled())
-        self.objection_btn.setEnabled(self.send_btn.isEnabled())
+            panel.layer_status_label.setText("Bu oturum: " + ("Ücretsiz OpenRouter" if state.get("usage_mode") == "free" else "Ücretli / diğer API"))
+        panel.set_composer_enabled(bool(self.worker and self.worker.accepting_messages))
         self.tracking_view.setHtml(build_tracking_html(state))
         selected = self.cancel_decision_combo.currentData()
         self.cancel_decision_combo.clear()
@@ -1151,20 +797,19 @@ class MainWindow(QMainWindow):
                                                  and self.cancel_decision_combo.count()))
 
     def on_worker_finished(self):
+        panel = self.boardroom_panel
         status = self.worker.session_status
-        self.activity_panel.finish(status, self._persistent_error or self.worker.last_error)
+        panel.activity_panel.finish(status, self._persistent_error or self.worker.last_error)
         if status == "completed" and not self._summary_retry_failed:
             self.activity_alert.hide()
-        self.start_btn.setEnabled(True)
-        self.continue_btn.setEnabled(False)
-        self.plan_actions.hide()
-        self.handoff_btn.hide()
-        self.stop_btn.setEnabled(False)
-        self.send_btn.setEnabled(False)
-        self.question_btn.setEnabled(False)
-        self.objection_btn.setEnabled(False)
+        panel.start_btn.setEnabled(True)
+        panel.continue_btn.setEnabled(False)
+        panel.plan_actions.hide()
+        panel.handoff_btn.hide()
+        panel.stop_btn.setEnabled(False)
+        panel.set_composer_enabled(False)
         self.cancel_decision_btn.setEnabled(False)
-        self.project_input.setReadOnly(False)
+        panel.project_input.setReadOnly(False)
         self.history_panel.delete_history_btn.setEnabled(True)
         self.retry_summary_btn.setEnabled(bool(self.worker and
             self.worker.completed_rounds == self.worker.rounds and
@@ -1175,7 +820,7 @@ class MainWindow(QMainWindow):
                   "failed": "Hata — eksik oturum; kaydedilen mesajlar korundu.",
                   "save_failed": "Kayıt hatası — konuşmayı dışa aktarın."}
         if self.worker.session_status in labels:
-            self.status_label.setText(labels[self.worker.session_status])
+            panel.status_label.setText(labels[self.worker.session_status])
             self.plan_status_label.setText(labels[self.worker.session_status])
             if not self.last_plan_md:
                 state = self.worker.snapshot()
@@ -1194,24 +839,25 @@ class MainWindow(QMainWindow):
     def on_retry_summary(self):
         if self._busy() or not self.worker:
             return
+        panel = self.boardroom_panel
         self.collect_settings()
         if issue := validate_summary_retry(self.worker, self.cfg):
             self._show_validation_issue(issue)
             return
         self.worker.prepare_summary_retry(active_api_keys(self.cfg), self.cfg["routing"],
-                                          output_limit=self.output_limit_combo.currentData())
-        self.status_label.setText("Özet arka planda yeniden oluşturuluyor...")
+                                          output_limit=panel.output_limit_combo.currentData())
+        panel.status_label.setText("Özet arka planda yeniden oluşturuluyor...")
         self._persistent_error = ""
-        self.activity_panel.begin("Özet modeli ve yedekler kontrol ediliyor...", clear=False)
+        panel.activity_panel.begin("Özet modeli ve yedekler kontrol ediliyor...", clear=False)
         self.show_activity_alert("Özet yeniden oluşturuluyor. Canlı durumu izleyebilir veya API günlüğünü açabilirsiniz.", "info")
         self.summary_worker = SummaryWorker(self.worker, self.cfg.get("summary_provider"), self.cfg.get("summary_model"))
         self._summary_retry_failed = False
         self.summary_worker.result.connect(self.on_summary_rebuilt)
         self.summary_worker.error.connect(self.on_summary_retry_error)
         self.summary_worker.finished.connect(self.on_summary_thread_finished)
-        self.start_btn.setEnabled(False)
+        panel.start_btn.setEnabled(False)
         self.retry_summary_btn.setEnabled(False)
-        self.stop_btn.setEnabled(True)
+        panel.stop_btn.setEnabled(True)
         self.history_panel.delete_history_btn.setEnabled(False)
         self.summary_worker.start()
         self.update_classroom_controls()
@@ -1227,13 +873,13 @@ class MainWindow(QMainWindow):
     def on_summary_thread_finished(self):
         self.on_worker_finished()
         if self._summary_retry_failed:
-            self.activity_panel.finish("summary_failed", self._persistent_error)
-            self.status_label.setText("Yeni özet üretilemedi; önceki rapor korundu. Nedenler model günlüğünde.")
+            self.boardroom_panel.activity_panel.finish("summary_failed", self._persistent_error)
+            self.boardroom_panel.status_label.setText("Yeni özet üretilemedi; önceki rapor korundu. Nedenler model günlüğünde.")
 
     def on_summary_retry_error(self, message):
         self._summary_retry_failed = True
         self._persistent_error = message
-        self.activity_panel.history_toggle.setChecked(True)
+        self.boardroom_panel.activity_panel.history_toggle.setChecked(True)
         self.show_activity_alert(message, "warning")
 
     def closeEvent(self, event):
@@ -1269,7 +915,7 @@ class MainWindow(QMainWindow):
         self.show_full_report(False)
         self.plan_status_label.setText(f"{self.worker.completed_rounds}/{self.worker.rounds} tur tamamlandı. Uygulamadan önce önerileri gözden geçirin.")
         self.tabs.setCurrentWidget(self.plan_tab)
-        self.status_label.setText("Rapor hazır — insan incelemesi gerekli.")
+        self.boardroom_panel.status_label.setText("Rapor hazır — insan incelemesi gerekli.")
 
         self.load_history_list()
 
@@ -1279,10 +925,10 @@ class MainWindow(QMainWindow):
                             (self.summary_worker and self.summary_worker.isRunning())):
             self._persistent_error = msg
             self.show_activity_alert(msg, "warning")
-            self.status_label.setText("Model denemeleri sona erdi; nedenler yukarıdaki günlükte gösteriliyor.")
+            self.boardroom_panel.status_label.setText("Model denemeleri sona erdi; nedenler yukarıdaki günlükte gösteriliyor.")
         else:
             QMessageBox.critical(self, "Hata", msg)
-            self.status_label.setText("Hata oluştu.")
+            self.boardroom_panel.status_label.setText("Hata oluştu.")
 
 
 def main():

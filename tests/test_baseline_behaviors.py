@@ -86,12 +86,12 @@ class BaselineBehaviorTests(unittest.TestCase):
 
     def test_startup_validation_blocks_empty_topic_duplicate_or_reserved_names(self):
         window = self.make_window()
-        window.project_input.setPlainText("   ")
+        window.boardroom_panel.project_input.setPlainText("   ")
         window.on_start()
         self.assertIsNone(window.worker)
         self.assertEqual(self.warnings[-1][0], "Eksik bilgi")
 
-        window.project_input.setPlainText("Geçerli bir konu")
+        window.boardroom_panel.project_input.setPlainText("Geçerli bir konu")
         window.settings_panel.persona_rows[0].name_input.setText("Mimar")
         window.settings_panel.persona_rows[1].name_input.setText("mimar")
         window.on_start()
@@ -105,7 +105,7 @@ class BaselineBehaviorTests(unittest.TestCase):
 
     def test_startup_validation_enforces_layer_permissions_keys_and_paid_plan_scope(self):
         window = self.make_window()
-        window.project_input.setPlainText("Katman doğrulaması")
+        window.boardroom_panel.project_input.setPlainText("Katman doğrulaması")
 
         # Free mode with non-OpenRouter provider must fail and open settings.
         window.settings_panel.persona_rows[0].provider_combo.setCurrentIndex(ui.PROVIDER_OPTIONS.index("openai"))
@@ -139,7 +139,7 @@ class BaselineBehaviorTests(unittest.TestCase):
 
     def test_settings_save_failure_blocks_start_and_reports_critical_error(self):
         window = self.make_window()
-        window.project_input.setPlainText("Kayıt hatası testi")
+        window.boardroom_panel.project_input.setPlainText("Kayıt hatası testi")
         with patch.object(ui, "save_config", side_effect=OSError("disk full")):
             self.assertFalse(window.on_save_settings())
             self.assertEqual(self.criticals[-1][0], "Ayarlar")

@@ -88,36 +88,37 @@ def main():
         def preflight():
             try:
                 from types import SimpleNamespace
+                board = window.boardroom_panel
                 assert [window.tabs.tabText(i) for i in range(window.tabs.count()) if window.tabs.isTabVisible(i)] == [
                     "Tartışma", "Uygulama Planı", "Geçmiş Kayıtlar"]
-                assert window.discussion_stack.currentWidget() is window.empty_discussion
-                assert window.start_btn.isVisible() and not window.continue_btn.isVisible()
-                assert "3 tur" in window.roster_preview.text() and "Başkan" in window.roster_preview.text()
-                assert all(row.name_input.text() in window.roster_preview.text() for row in window.settings_panel.persona_rows)
+                assert board.discussion_stack.currentWidget() is board.empty_discussion
+                assert board.start_btn.isVisible() and not board.continue_btn.isVisible()
+                assert "3 tur" in board.roster_preview.text() and "Başkan" in board.roster_preview.text()
+                assert all(row.name_input.text() in board.roster_preview.text() for row in window.settings_panel.persona_rows)
                 assert window.model_library.table.verticalHeader().isHidden()
                 assert all(window.model_library.table.horizontalHeaderItem(col).text()
                            for col in range(window.model_library.table.columnCount()))
                 if "--scaled" in sys.argv:
                     assert window.devicePixelRatio() == 1.5, window.devicePixelRatio()
                     assert (window.width(), window.height()) == (910, 512), (window.width(), window.height())
-                    window.project_scale_combo.setFocus(Qt.FocusReason.TabFocusReason)
-                    QTest.keyClick(window.project_scale_combo, Qt.Key.Key_Tab)
+                    board.project_scale_combo.setFocus(Qt.FocusReason.TabFocusReason)
+                    QTest.keyClick(board.project_scale_combo, Qt.Key.Key_Tab)
                     focus = window.focusWidget()
-                    assert focus is window.code_policy_combo, f"Plan seçeneklerinde Tab odağı: {focus}"
-                for combo in (window.project_scale_combo, window.code_policy_combo, window.plan_detail_combo):
+                    assert focus is board.code_policy_combo, f"Plan seçeneklerinde Tab odağı: {focus}"
+                for combo in (board.project_scale_combo, board.code_policy_combo, board.plan_detail_combo):
                     assert combo.toolTip() and combo.accessibleDescription()
                     assert all(combo.itemData(i, Qt.ItemDataRole.ToolTipRole) for i in range(combo.count()))
-                assert window.plan_detail_combo.currentData() == "auto"
-                window.plan_detail_combo.setCurrentIndex(window.plan_detail_combo.findData("detailed"))
-                assert not window.stop_btn.isVisible() and not window.composer.isVisible()
-                assert window.layer_status_label.isVisible() and "Ücretsiz OpenRouter" in window.layer_status_label.text()
+                assert board.plan_detail_combo.currentData() == "auto"
+                board.plan_detail_combo.setCurrentIndex(board.plan_detail_combo.findData("detailed"))
+                assert not board.stop_btn.isVisible() and not board.composer.isVisible()
+                assert board.layer_status_label.isVisible() and "Ücretsiz OpenRouter" in board.layer_status_label.text()
                 if "--screenshots" in sys.argv:
                     destination = Path(__file__).resolve().parents[1] / "outputs" / "ui_check"
                     destination.mkdir(parents=True, exist_ok=True)
                     window.grab().save(str(destination / "classroom_start.png"))
-                window.example_btn.click()
-                assert window.project_input.toPlainText() == ui.EXAMPLE_PROJECT and window.worker is None
-                window.project_input.setPlainText("Tek kullanıcılı çevrimdışı not uygulaması")
+                board.example_btn.click()
+                assert board.project_input.toPlainText() == ui.EXAMPLE_PROJECT and window.worker is None
+                board.project_input.setPlainText("Tek kullanıcılı çevrimdışı not uygulaması")
                 window.details_btn.click()
                 assert window.tabs.isTabVisible(window.tabs.indexOf(window.settings_tab))
                 window.open_details_tab(window.settings_tab)
@@ -154,7 +155,7 @@ def main():
                 window.on_error(error)
                 window.on_worker_finished()
                 assert window.activity_alert.isVisible() and window.activity_alert_label.text() == error
-                assert "gönderilemedi" in window.activity_panel.title.text()
+                assert "gönderilemedi" in board.activity_panel.title.text()
                 assert error in window.summary_view.toPlainText() and window.export_btn.isEnabled()
                 window.history_panel.history_list.setCurrentRow(0)
                 history = window.history_panel.history_view.toPlainText()
@@ -174,7 +175,7 @@ def main():
                 assert not window.history_panel.history_views.task
                 window.worker.session_status = "save_failed"
                 window.update_classroom_controls()
-                assert window.export_transcript_btn.isVisible()
+                assert board.export_transcript_btn.isVisible()
                 window.dismiss_activity_alert()
                 assert not window.activity_alert.isVisible() and not errors
                 window.worker = None
@@ -231,7 +232,7 @@ def main():
                         assert tuple(row.model_input.text() for row in paid_window.settings_panel.persona_rows) == preset["models"]
                         assert paid_window.settings_panel.summary_model_input.text() == preset["chair"]
                         assert paid_window.settings_panel.rounds_spin.value() == 2
-                        assert paid_window.plan_detail_combo.currentData() == "balanced"
+                        assert paid_window.boardroom_panel.plan_detail_combo.currentData() == "balanced"
                     roster = [row.to_dict() for row in paid_window.settings_panel.persona_rows]
                     buttons = {button.text(): button for button in paid_window.settings_panel.chair_shortcuts.findChildren(QPushButton)}
                     for label, model in config.PLAN_CHAIR_SHORTCUTS:
@@ -254,28 +255,29 @@ def main():
                 window.settings_panel.usage_mode_combo.setCurrentIndex(0)
                 window.details_btn.setChecked(False)
                 window.on_start()
-                assert window.discussion_stack.currentWidget() is window.transcript_view
-                assert not window.topic_panel.isVisible()
-                assert window.composer.isVisible() and window.stop_btn.isVisible()
-                assert not window.start_btn.isVisible() and not window.continue_btn.isVisible()
+                assert board.discussion_stack.currentWidget() is board.transcript_view
+                assert not board.topic_panel.isVisible()
+                assert board.composer.isVisible() and board.stop_btn.isVisible()
+                assert not board.start_btn.isVisible() and not board.continue_btn.isVisible()
             except Exception as exc:
                 errors.append("UI preflight: " + str(exc))
                 app.exit(1)
 
         def check():
+            board = window.boardroom_panel
             if errors:
                 app.exit(1)
                 return
-            if (not skip_clicked and window.activity_panel.phase == "attempt" and
-                    window.activity_panel.current_model == "demo/three:free" and window.activity_panel.skip_button.isEnabled()):
-                assert "Tur 1/3" in window.activity_panel.title.text() and "yanıtlıyor" in window.activity_panel.title.text()
-                window.activity_panel.skip_button.click()
+            if (not skip_clicked and board.activity_panel.phase == "attempt" and
+                    board.activity_panel.current_model == "demo/three:free" and board.activity_panel.skip_button.isEnabled()):
+                assert "Tur 1/3" in board.activity_panel.title.text() and "yanıtlıyor" in board.activity_panel.title.text()
+                board.activity_panel.skip_button.click()
                 skip_clicked.append(True)
-            if window.continue_btn.isEnabled():
+            if board.continue_btn.isEnabled():
                 if window.worker.session_status == "round_incomplete":
                     if recovery_clicked:
                         return  # The picker runs a nested Qt event loop.
-                    if window.continue_btn.text() != "Eksik Yanıtları Dene" or "Mimar" not in window.activity_panel.title.text():
+                    if board.continue_btn.text() != "Eksik Yanıtları Dene" or "Mimar" not in board.activity_panel.title.text():
                         errors.append("Incomplete round recovery action missing")
                         app.exit(1)
                         return
@@ -296,25 +298,25 @@ def main():
                         dialog.items.setCurrentRow(0)
                         dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
                     QTimer.singleShot(0, choose_transfer)
-                    window.handoff_btn.click()
+                    board.handoff_btn.click()
                     return
                 if window.worker.completed_rounds == 1 and not window.worker.user_objections:
-                    assert window.objection_btn.isEnabled()
-                    window.user_input.setText("Çevrimdışı kullanım gerekli.")
-                    window.objection_btn.click()
-                    assert window.question_btn.isEnabled()
-                    window.user_input.setText("Çevrimdışı kayıt nasıl tutulacak")
-                    window.question_btn.click()
-                    assert "Q2 · Yanıt bekliyor" in window.transcript_view.toPlainText()
+                    assert board.objection_btn.isEnabled()
+                    board.user_input.setText("Çevrimdışı kullanım gerekli.")
+                    board.objection_btn.click()
+                    assert board.question_btn.isEnabled()
+                    board.user_input.setText("Çevrimdışı kayıt nasıl tutulacak")
+                    board.question_btn.click()
+                    assert "Q2 · Yanıt bekliyor" in board.transcript_view.toPlainText()
                 window.on_continue()
-            if window.plan_actions.isVisible() and window.worker.session_status == "awaiting_plan":
+            if board.plan_actions.isVisible() and window.worker.session_status == "awaiting_plan":
                 if window.worker.completed_rounds not in reviews:
-                    assert window.plan_format_label.isVisible() and window.plan_format_hint.isVisible()
-                    assert window.plan_format_label.buddy() is window.plan_format_input
-                    assert "kontrol listesi" in window.plan_format_input.toolTip()
-                    assert window.extra_round_btn.toolTip() and window.prepare_plan_btn.toolTip()
-                    assert window.prepare_plan_btn.objectName() == "primary"
-                    assert "Q2 · Yanıtlandı" in window.transcript_view.toPlainText()
+                    assert board.plan_format_label.isVisible() and board.plan_format_hint.isVisible()
+                    assert board.plan_format_label.buddy() is board.plan_format_input
+                    assert "kontrol listesi" in board.plan_format_input.toolTip()
+                    assert board.extra_round_btn.toolTip() and board.prepare_plan_btn.toolTip()
+                    assert board.prepare_plan_btn.objectName() == "primary"
+                    assert "Q2 · Yanıtlandı" in board.transcript_view.toPlainText()
                     reviews.append(window.worker.completed_rounds)
                     assert not any(call["purpose"] == "summary" for call in window.worker.api_calls)
                     if window.worker.completed_rounds == 3:
@@ -325,16 +327,16 @@ def main():
                             dialog.findChild(QLineEdit).setText("İlk kullanım riskini değerlendir.")
                             dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
                         QTimer.singleShot(0, select_roles)
-                        window.extra_round_btn.click()
+                        board.extra_round_btn.click()
                     else:
-                        window.plan_format_input.setText("Tek paragraf")
-                        window.prepare_plan_btn.click()
+                        board.plan_format_input.setText("Tek paragraf")
+                        board.prepare_plan_btn.click()
             if phase[0] == "discussion" and window.worker and not window._busy() and window.retry_summary_btn.isEnabled():
                 if (window.worker.session_status != "completed" or len(window.worker.transcript) != 12
                         or not recovery_clicked or not window.worker.round_failures[0]["recovered_by"]
                         or not window.worker.model_handoffs
                         or window.worker.model_handoffs[0]["to"]["actual_model"] != "demo/zz-transfer:free"
-                        or "Kullanıcı seçimiyle model devri" not in window.transcript_view.toPlainText()):
+                        or "Kullanıcı seçimiyle model devri" not in board.transcript_view.toPlainText()):
                     errors.append("Discussion did not complete")
                     app.exit(1)
                     return
@@ -385,7 +387,7 @@ def main():
                     errors.append("Free model library or paid opt-in incorrect")
                     app.exit(1)
                     return
-                if str(window.session_dir) not in window.session_location_label.text():
+                if str(window.session_dir) not in board.session_location_label.text():
                     errors.append("Session location missing from UI")
                     app.exit(1)
                     return
@@ -426,11 +428,11 @@ def main():
                     errors.append("Summary retry failed")
                     app.exit(1)
                     return
-                if "demo/one:free" not in window.activity_panel.history.toPlainText() or "demo/two:free" not in window.activity_panel.history.toPlainText():
+                if "demo/one:free" not in board.activity_panel.history.toPlainText() or "demo/two:free" not in board.activity_panel.history.toPlainText():
                     errors.append("Visible activity panel lost attempted model names")
                     app.exit(1)
                     return
-                if window.activity_panel.timer.isActive() or window.activity_panel.phase != "completed":
+                if board.activity_panel.timer.isActive() or board.activity_panel.phase != "completed":
                     errors.append("Activity indicator did not finish with the worker")
                     app.exit(1)
                     return
@@ -448,9 +450,9 @@ def main():
                         app.processEvents()
                         window.grab().save(str(destination / (name + ".png")))
                     window.setWindowTitle("ÇEVRİMDIŞI GÖRSEL TEST — gerçek API yok")
-                    window.status_label.setText("SAHTE GÖRSEL TEST — gerçek çağrı yapılmıyor")
+                    board.status_label.setText("SAHTE GÖRSEL TEST — gerçek çağrı yapılmıyor")
                     window.tabs.setCurrentIndex(0)
-                    window.activity_panel.begin(clear=True)
+                    board.activity_panel.begin(clear=True)
                     common = {"requested_model": "demo/one:free", "provider": "openrouter", "purpose": "Tur 1 / Mimar"}
                     window.on_route_activity({**common, "event": "plan", "automatic_fallback": True, "catalog_fallback": True,
                                               "candidates": [{"provider": "openrouter", "model": mid} for mid in ["demo/one:free", "demo/two:free", "demo/three:free"]]})

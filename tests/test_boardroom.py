@@ -751,10 +751,10 @@ class BoardroomTests(unittest.TestCase):
         self.assertNotIn("<b>ilk</b>", rendered)
 
     def test_append_message_handler_executes_and_escapes_html(self):
-        tree = ast.parse((Path(__file__).resolve().parents[1] / "ai_boardroom" / "main.py").read_text(encoding="utf-8"))
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "ai_boardroom" / "ui" / "boardroom_ui.py").read_text(encoding="utf-8"))
         method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "append_message")
         namespace = {"html": html, "COLORS": ["#000"], "PROVIDER_LABELS": {"openai": "OpenAI"}}
-        exec(compile(ast.Module(body=[method], type_ignores=[]), "main.py", "exec"), namespace)
+        exec(compile(ast.Module(body=[method], type_ignores=[]), "boardroom_ui.py", "exec"), namespace)
         rendered = []
         window = types.SimpleNamespace(worker=types.SimpleNamespace(personas=[]), transcript_round=None,
                                        transcript_view=types.SimpleNamespace(append=rendered.append))
