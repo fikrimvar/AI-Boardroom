@@ -302,6 +302,7 @@ class BoardroomTests(unittest.TestCase):
         self.assertEqual(calls[-4:], [("Tur 2 / A", "a"), ("Tur 2 / B", "b"), ("Tur 2 / C", "c"), ("Tur 2 / A", "a")])
         self.assertTrue(any("Sabit model" in reason for _, reason in waits))
         self.assertEqual(worker.session_status, "completed")
+        self.assertEqual(worker.callback_errors, [])
         self.assertEqual(worker.round_failures[0]["recovered_by"], worker.transcript[-1]["message_id"])
 
     def test_explicit_handoff_preserves_old_opinion_and_pins_successful_replacement(self):
@@ -527,6 +528,7 @@ class BoardroomTests(unittest.TestCase):
                 worker.synthesize = synthesize
                 worker.run()
                 self.assertEqual(reports, ["İki haftaya böl"] if expect_plan else [])
+                self.assertEqual(worker.callback_errors, [])
                 self.assertEqual(worker.session_status, "completed" if expect_plan else "stopped")
 
     def test_last_moment_intervention_blocks_final_report(self):

@@ -550,12 +550,17 @@ class RoutingTests(unittest.TestCase):
     def test_manual_skip_is_bound_to_request_id_and_cannot_skip_next_model(self):
         from ai_boardroom import api_transport
         old = []
+        skip_results = []
         def event_received(event):
             if event["event"] == "attempt" and event["model"] == "a:free":
                 old.append(event["request_id"])
-                self.assertTrue(self.worker.request_skip_current_model(event["request_id"]))
+                accepted = self.worker.request_skip_current_model(event["request_id"])
+                skip_results.append(("a:free", accepted))
+                self.assertTrue(accepted)
             elif event["event"] == "attempt" and event["model"] == "b:free":
-                self.assertFalse(self.worker.request_skip_current_model(old[0]))
+                accepted = self.worker.request_skip_current_model(old[0])
+                skip_results.append(("b:free", accepted))
+                self.assertFalse(accepted)
         self.worker.callbacks.on_routing_event = event_received
         def runner(**request):
             if request["skip_event"].is_set():
@@ -564,9 +569,24 @@ class RoutingTests(unittest.TestCase):
         self.worker._request_runner = runner
         self.worker._raw_call = types.MethodType(RAW_CALL, self.worker)
         self.worker._request_with_fallback("openrouter", "a:free", "prompt")
+        self.assertEqual(self.worker.callback_errors, [])
+        self.assertEqual(skip_results, [("a:free", True), ("b:free", False)])
         self.assertEqual(self.worker.api_errors[0]["reason"], "user_skip")
         self.assertFalse(self.worker.request_skip_current_model(old[0]))
         self.assertEqual(self.worker.api_calls[0]["actual_model"], "b:free")
+
+    def test_manual_skip_test_fails_when_stale_request_id_incorrectly_returns_true(self):
+        original = self.worker.request_skip_current_model
+
+        def buggy_skip(expected_request_id=None):
+            if (expected_request_id and self.worker._network_active
+                    and self.worker._current_request_id != expected_request_id):
+                return True
+            return original(expected_request_id)
+
+        with patch.object(self.worker, "request_skip_current_model", side_effect=buggy_skip):
+            with self.assertRaises(AssertionError):
+                self.test_manual_skip_is_bound_to_request_id_and_cannot_skip_next_model()
 
     def test_cancelled_transport_stops_discussion_without_requesting_fallback(self):
         from ai_boardroom import api_transport
