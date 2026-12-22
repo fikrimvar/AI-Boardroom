@@ -360,6 +360,80 @@ class HeadlessEngineAndWorkerTests(unittest.TestCase):
             self.assertEqual(saved_json_after["summary"], "Yeni özet")
             self.assertIn("Yeni özet", (session_dir / "ozet.md").read_text(encoding="utf-8"))
 
+    def test_concurrent_run_and_lifecycle_is_running_single_ownership(self):
+        import threading
+        from ai_boardroom.orchestrator import DiscussionEngine
+        from ai_boardroom.routing import RequestPacer
+
+        with tempfile.TemporaryDirectory(prefix="boardroom-o2-") as tmp:
+            session_dir = Path(tmp)
+            entered = threading.Event()
+            release = threading.Event()
+            calls = []
+
+            def runner(**req):
+                purpose = "summary" if req.get("system_prompt") is None else "role"
+                calls.append(purpose)
+                if purpose == "role":
+                    entered.set()
+                    release.wait(5)
+                    return {"text": "Tek rol yanıtı.\n---META---\nGÖRÜŞ: Test | Tamam | Tek",
+                            "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+                return {"text": "## Kullan\nSQLite\n## Yap\n1. Kur\n## Yapma\nYok\n## Doğrula\nTest",
+                        "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+
+            clock = [1000.0]
+            engine = DiscussionEngine(
+                "Ö2 eşzamanlılık testi",
+                [{"name": "Mimar", "role": "Test", "provider": "openai", "model": "fake-a"}],
+                1, {"openai": "fake-key"},
+                summary_provider="openai", summary_model="fake-a",
+                session_path=session_dir,
+                routing_config={"mode": "paid", "paid_enabled": True, "automatic_fallback": False,
+                                "max_retries": 0, "paid_interval_seconds": 0, "backoff_seconds": 0},
+                pacer=RequestPacer(clock=lambda: clock[0]),
+                request_runner=runner,
+            )
+            self.assertFalse(engine.is_running)
+
+            errors = []
+
+            def run_second():
+                try:
+                    engine.run()
+                except Exception as exc:
+                    errors.append(exc)
+
+            t1 = threading.Thread(target=engine.run)
+            t1.start()
+            self.assertTrue(entered.wait(5), "First run did not enter provider call")
+            self.assertTrue(engine.is_running)
+
+            t2 = threading.Thread(target=run_second)
+            t2.start()
+            t2.join(5)
+            self.assertFalse(t2.is_alive())
+            self.assertEqual(len(errors), 1)
+            self.assertIsInstance(errors[0], RuntimeError)
+
+            with self.assertRaises(RuntimeError):
+                engine.generate_summary_only()
+            with self.assertRaises(RuntimeError):
+                engine.prepare_summary_retry({"openai": "fake-key"}, engine.routing_config)
+
+            release.set()
+            t1.join(5)
+            self.assertFalse(t1.is_alive())
+            self.assertEqual(engine.session_status, "completed")
+            self.assertFalse(engine.is_running)
+            self.assertEqual(calls, ["role", "summary"])
+            self.assertEqual(len(engine.transcript), 1)
+
+            # Re-running an already executed engine instance must be rejected without model calls.
+            with self.assertRaises(RuntimeError):
+                engine.run()
+            self.assertEqual(calls, ["role", "summary"])
+
 
 if __name__ == "__main__":
     unittest.main()

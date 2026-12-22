@@ -113,7 +113,9 @@ class DiscussionEngine:
         self.summary_model = summary_model
         self.discussion_options = normalize_plan_options(discussion_options)
         self.plan_detail = resolve_plan_detail(self.discussion_options)
-        self.is_running = True
+        self.is_running = False
+        self._active_operation = None
+        self._run_started = False
         self.is_paused = False
         self.transcript = []
         self.session_path = session_path
@@ -241,6 +243,8 @@ class DiscussionEngine:
 
     def prepare_summary_retry(self, api_keys, routing_config, output_limit=None):
         with self._lock:
+            if self._active_operation is not None:
+                raise RuntimeError("Motor çalışırken özet yenileme hazırlığı yapılamaz.")
             self.api_keys = dict(api_keys)
             self.route_policy = RoutePolicy(deepcopy(routing_config))
             self.routing_config = self.route_policy.config
@@ -376,6 +380,14 @@ class DiscussionEngine:
         self._restore_stage = self.session_status
 
     def run(self):
+        with self._lock:
+            if self._active_operation is not None:
+                raise RuntimeError("Bu tartışma motoru zaten çalışıyor.")
+            if self._run_started:
+                raise RuntimeError("Bu tartışma oturumu zaten çalıştırıldı.")
+            self._active_operation = "discussion"
+            self._run_started = True
+            self.is_running = True
         try:
             self.checkpoint()
             restore_stage, self._restore_stage = self._restore_stage, None
@@ -461,6 +473,9 @@ class DiscussionEngine:
                 self._emit("on_error", "Kayıt diske yazılamadı. Uygulamayı kapatmadan konuşmayı dışa aktarın.")
             if state is not None:
                 self._emit("on_state_changed", state)
+            with self._lock:
+                self.is_running = False
+                self._active_operation = None
             self._emit("on_session_ended", self.session_status)
 
     def _pause_round(self, round_number, status):
@@ -680,10 +695,20 @@ class DiscussionEngine:
         self._emit("on_state_changed", state)
 
     def generate_summary_only(self, provider=None, model=None):
-        if self.completed_rounds != self.rounds or self.session_status == "review_required":
-            raise RuntimeError("Tüm turlar tamamlanmadan nihai rapor üretilemez.")
-        summary, prov, mdl = self.synthesize(provider, model)
-        return summary, f"{PROVIDER_LABELS.get(prov, prov)} · {mdl}"
+        with self._lock:
+            if self._active_operation is not None:
+                raise RuntimeError("Motor başka bir işlem yürütürken özet yenilenemez.")
+            if self.completed_rounds != self.rounds or self.session_status == "review_required":
+                raise RuntimeError("Tüm turlar tamamlanmadan nihai rapor üretilemez.")
+            self._active_operation = "summary"
+            self.is_running = True
+        try:
+            summary, prov, mdl = self.synthesize(provider, model)
+            return summary, f"{PROVIDER_LABELS.get(prov, prov)} · {mdl}"
+        finally:
+            with self._lock:
+                self.is_running = False
+                self._active_operation = None
 
     # ------------------------------------------------------------------
     # Meta blok ayristirma / uygulama
