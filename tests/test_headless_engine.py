@@ -1113,24 +1113,25 @@ class HeadlessEngineAndWorkerTests(unittest.TestCase):
                 self.assertEqual(engine.session_status, "completed")
                 self.assertEqual(len(calls), 3)
 
-                # Give run() time to reach its finally block while old_cb is still blocked.
-                t_engine.join(0.15)
-                # While old_cb is still draining op 1, run() must NOT have completed/released ownership,
-                # yet export_snapshot() must still succeed without deadlock (N1), and switching callbacks
-                # must NOT divert already-queued op 1 events to new_cb.
-                self.assertTrue(t_engine.is_alive(), "run() returned before op 1 completion events were delivered")
-                self.assertTrue(engine.is_running)
+                # run() MUST finish and release engine execution without waiting indefinitely on old_cb (N4),
+                # while pending op 1 events remain tracked (has_pending_events=True) and safely block new
+                # operations (prepare_summary_retry / generate_summary_only) without deadlock (N3, N5).
+                t_engine.join(5)
+                self.assertFalse(t_engine.is_alive(), "run() blocked on slow callback instead of returning cleanly")
+                self.assertFalse(engine.is_running)
+                self.assertTrue(engine.has_pending_events())
+                self.assertTrue(engine.has_pending_events(operation_id=1))
                 self.assertEqual(engine.export_snapshot()["session_status"], "completed")
                 with self.assertRaises(RuntimeError):
                     engine.prepare_summary_retry({"openai": "fake-key"}, engine.routing_config)
+                with self.assertRaises(RuntimeError):
+                    engine.generate_summary_only()
                 engine.set_callbacks(new_cb)
 
-                # Release old_cb: old_cb must receive op 1's on_finished & on_session_ended, then run() exits.
+                # Release old_cb: old_cb must receive op 1's on_finished & on_session_ended, never new_cb.
                 release_note_state.set()
                 t_user.join(5)
-                t_engine.join(5)
                 self.assertFalse(t_user.is_alive())
-                self.assertFalse(t_engine.is_alive())
             finally:
                 release_round1_call.set()
                 release_note_state.set()
@@ -1140,9 +1141,10 @@ class HeadlessEngineAndWorkerTests(unittest.TestCase):
                 if t_engine.is_alive():
                     t_engine.join(3)
 
-            # Once run() returns, op 1's completion events are already delivered to old_cb only.
+            # Once pending events finish draining, op 1's completion events belong exclusively to old_cb.
             self.assertFalse(engine.is_running)
             self.assertFalse(engine.has_pending_events())
+            self.assertFalse(engine.has_pending_events(operation_id=1))
             self.assertEqual(len(old_events["finished"]), 1)
             self.assertIn("# İlk Özet", old_events["finished"][0])
             self.assertEqual(old_events["ended"], ["completed"])
@@ -1259,6 +1261,294 @@ class HeadlessEngineAndWorkerTests(unittest.TestCase):
             self.assertEqual(engine2.session_status, "stopped")
             self.assertFalse(engine2.is_running)
             self.assertEqual(ended, ["stopped"])
+
+    def test_callback_waiting_on_engine_return_does_not_deadlock_across_outcomes(self):
+        import threading
+        from ai_boardroom.orchestrator import DiscussionCallbacks, DiscussionEngine
+        from ai_boardroom.routing import RequestPacer
+
+        with tempfile.TemporaryDirectory(prefix="boardroom-n4-") as tmp:
+            base = Path(tmp)
+            for outcome in ("completed", "stopped", "failed"):
+                session_dir = base / outcome
+                session_dir.mkdir()
+                call_started = threading.Event()
+                release_call = threading.Event()
+                cb_waiting = threading.Event()
+                op_returned = threading.Event()
+                ended = []
+                finished = []
+
+                def runner(**req):
+                    if not call_started.is_set():
+                        call_started.set()
+                        release_call.wait(5)
+                    if outcome == "failed":
+                        raise RuntimeError("sahte saglayici hatasi")
+                    if req.get("purpose") == "summary":
+                        return {"text": "# Özet", "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+                    return {"text": "Yanıt.\n---META---\nGÖRÜŞ: Test | Tamam | Gerekçe",
+                            "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+
+                def on_state(_state):
+                    if call_started.is_set() and not cb_waiting.is_set():
+                        cb_waiting.set()
+                        # Wait strictly until the engine operation returns (would deadlock if run() waited on us).
+                        op_returned.wait(5)
+
+                clock = [1000.0]
+                engine = DiscussionEngine(
+                    f"N4 {outcome} testi",
+                    [{"name": "Mimar", "role": "Test", "provider": "openai", "model": "fake-a"}],
+                    1, {"openai": "fake-key"},
+                    summary_provider="openai", summary_model="fake-a",
+                    session_path=session_dir,
+                    routing_config={"mode": "paid", "paid_enabled": True, "automatic_fallback": False,
+                                    "max_retries": 0, "paid_interval_seconds": 0, "backoff_seconds": 0},
+                    pacer=RequestPacer(clock=lambda: clock[0]),
+                    request_runner=runner,
+                    callbacks=DiscussionCallbacks(
+                        on_state_changed=on_state,
+                        on_finished=lambda s, t, src: finished.append(s),
+                        on_session_ended=ended.append,
+                    ),
+                )
+
+                t_engine = threading.Thread(target=engine.run)
+                t_obs = threading.Thread(target=engine.checkpoint)
+                t_engine.start()
+                try:
+                    self.assertTrue(call_started.wait(5))
+                    t_obs.start()
+                    self.assertTrue(cb_waiting.wait(5))
+                    if outcome == "stopped":
+                        engine.stop()
+                    release_call.set()
+                    t_engine.join(2.0)
+                    self.assertFalse(t_engine.is_alive(), f"run() deadlocked on {outcome} waiting for callback")
+                    self.assertFalse(engine.is_running)
+                    self.assertEqual(engine.session_status, outcome)
+                    self.assertTrue(engine.has_pending_events())
+                    with self.assertRaises(RuntimeError):
+                        engine.prepare_summary_retry({"openai": "fake-key"}, engine.routing_config)
+                    op_returned.set()
+                    t_obs.join(5)
+                    self.assertFalse(t_obs.is_alive())
+                finally:
+                    release_call.set()
+                    op_returned.set()
+                    engine.stop()
+                    if t_obs.is_alive():
+                        t_obs.join(3)
+                    if t_engine.is_alive():
+                        t_engine.join(3)
+
+                self.assertFalse(engine.has_pending_events())
+                self.assertEqual(ended, [outcome])
+                if outcome == "completed":
+                    self.assertEqual(len(finished), 1)
+
+            # Also verify generate_summary_only() does not deadlock when a callback waits for it to return.
+            sum_dir = base / "summary_retry"
+            sum_dir.mkdir()
+            sum_started = threading.Event()
+            release_sum = threading.Event()
+            cb_waiting = threading.Event()
+            sum_returned = threading.Event()
+            sum_out = []
+            call_count = [0]
+
+            def sum_runner(**req):
+                call_count[0] += 1
+                if call_count[0] == 3:
+                    sum_started.set()
+                    release_sum.wait(5)
+                    return {"text": "# Yeni Özet", "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+                if call_count[0] == 2:
+                    return {"text": "# İlk Özet", "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+                return {"text": "Yanıt.\n---META---\nGÖRÜŞ: Test | Tamam | Gerekçe",
+                        "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+
+            def on_sum_state(_state):
+                if sum_started.is_set() and not cb_waiting.is_set():
+                    cb_waiting.set()
+                    sum_returned.wait(5)
+
+            clock = [1000.0]
+            engine = DiscussionEngine(
+                "N4 özet yenileme testi",
+                [{"name": "Mimar", "role": "Test", "provider": "openai", "model": "fake-a"}],
+                1, {"openai": "fake-key"},
+                summary_provider="openai", summary_model="fake-a",
+                session_path=sum_dir,
+                routing_config={"mode": "paid", "paid_enabled": True, "automatic_fallback": False,
+                                "max_retries": 0, "paid_interval_seconds": 0, "backoff_seconds": 0},
+                pacer=RequestPacer(clock=lambda: clock[0]),
+                request_runner=sum_runner,
+                callbacks=DiscussionCallbacks(on_state_changed=on_sum_state),
+            )
+            engine.run()
+            engine.prepare_summary_retry({"openai": "fake-key"}, engine.routing_config)
+            t_sum = threading.Thread(target=lambda: sum_out.append(engine.generate_summary_only()))
+            t_obs = threading.Thread(target=engine.checkpoint)
+            t_sum.start()
+            try:
+                self.assertTrue(sum_started.wait(5))
+                t_obs.start()
+                self.assertTrue(cb_waiting.wait(5))
+                release_sum.set()
+                t_sum.join(2.0)
+                self.assertFalse(t_sum.is_alive(), "generate_summary_only() deadlocked waiting for callback")
+                self.assertFalse(engine.is_running)
+                self.assertTrue(engine.has_pending_events())
+                sum_returned.set()
+                t_obs.join(5)
+                self.assertFalse(t_obs.is_alive())
+            finally:
+                release_sum.set()
+                sum_returned.set()
+                if t_obs.is_alive():
+                    t_obs.join(3)
+                if t_sum.is_alive():
+                    t_sum.join(3)
+
+            self.assertFalse(engine.has_pending_events())
+            self.assertEqual(len(sum_out), 1)
+            self.assertIn("# Yeni Özet", sum_out[0][0])
+
+    def test_nested_run_from_callback_and_pending_events_reject_new_operations(self):
+        import threading
+        from ai_boardroom.orchestrator import DiscussionCallbacks, DiscussionEngine
+        from ai_boardroom.routing import RequestPacer
+
+        with tempfile.TemporaryDirectory(prefix="boardroom-n5-") as tmp:
+            session_dir = Path(tmp)
+            nested_errors = []
+            ended = []
+
+            def runner(**req):
+                if req.get("purpose") == "summary":
+                    return {"text": "# Özet", "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+                return {"text": "Yanıt.\n---META---\nGÖRÜŞ: Test | Tamam | Gerekçe",
+                        "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+
+            def on_state(_state):
+                if not nested_errors:
+                    try:
+                        engine.run()
+                    except RuntimeError as exc:
+                        nested_errors.append(str(exc))
+
+            clock = [1000.0]
+            engine = DiscussionEngine(
+                "N5 iç içe işlem reddi testi",
+                [{"name": "Mimar", "role": "Test", "provider": "openai", "model": "fake-a"}],
+                1, {"openai": "fake-key"},
+                summary_provider="openai", summary_model="fake-a",
+                session_path=session_dir,
+                routing_config={"mode": "paid", "paid_enabled": True, "automatic_fallback": False,
+                                "max_retries": 0, "paid_interval_seconds": 0, "backoff_seconds": 0},
+                pacer=RequestPacer(clock=lambda: clock[0]),
+                request_runner=runner,
+                callbacks=DiscussionCallbacks(on_state_changed=on_state, on_session_ended=ended.append),
+            )
+
+            # N5-B: Calling engine.run() from inside an active checkpoint callback must be safely rejected
+            # without permanently marking the session as started.
+            engine.checkpoint()
+            self.assertEqual(len(nested_errors), 1)
+            self.assertFalse(engine.is_running)
+            self.assertFalse(engine.has_pending_events())
+            self.assertEqual(ended, [])
+
+            # Once the callback finishes, a normal engine.run() must still succeed cleanly.
+            engine.run()
+            self.assertEqual(engine.session_status, "completed")
+            self.assertEqual(ended, ["completed"])
+            self.assertFalse(engine.has_pending_events())
+
+            # N5-A: A late standalone checkpoint after run() must NOT bind to operation_id=1,
+            # and while it drains, prepare_summary_retry() must still be safely rejected.
+            late_entered = threading.Event()
+            release_late = threading.Event()
+            engine.set_callbacks(DiscussionCallbacks(
+                on_state_changed=lambda _s: (late_entered.set(), release_late.wait(5))
+            ))
+            t_late = threading.Thread(target=engine.checkpoint)
+            t_late.start()
+            try:
+                self.assertTrue(late_entered.wait(5))
+                self.assertTrue(engine.has_pending_events())
+                self.assertFalse(engine.has_pending_events(operation_id=1))
+                with self.assertRaises(RuntimeError):
+                    engine.prepare_summary_retry({"openai": "fake-key"}, engine.routing_config)
+                with self.assertRaises(RuntimeError):
+                    engine.generate_summary_only()
+                release_late.set()
+                t_late.join(5)
+                self.assertFalse(t_late.is_alive())
+            finally:
+                release_late.set()
+                if t_late.is_alive():
+                    t_late.join(3)
+
+            self.assertFalse(engine.has_pending_events())
+            engine.prepare_summary_retry({"openai": "fake-key"}, engine.routing_config)
+
+    def test_base_exception_in_session_ended_callback_still_clears_operation_ownership(self):
+        from ai_boardroom.orchestrator import DiscussionCallbacks, DiscussionEngine
+        from ai_boardroom.routing import RequestPacer
+
+        with tempfile.TemporaryDirectory(prefix="boardroom-n6-") as tmp:
+            session_dir = Path(tmp)
+            call_count = [0]
+
+            def runner(**req):
+                call_count[0] += 1
+                if call_count[0] == 1:
+                    return {"text": "Yanıt.\n---META---\nGÖRÜŞ: Test | Tamam | Gerekçe",
+                            "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+                return {"text": "# Özet", "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+
+            def abort_on_end(_status):
+                raise SystemExit(99)
+
+            clock = [1000.0]
+            engine = DiscussionEngine(
+                "N6 BaseException temizlik testi",
+                [{"name": "Mimar", "role": "Test", "provider": "openai", "model": "fake-a"}],
+                1, {"openai": "fake-key"},
+                summary_provider="openai", summary_model="fake-a",
+                session_path=session_dir,
+                routing_config={"mode": "paid", "paid_enabled": True, "automatic_fallback": False,
+                                "max_retries": 0, "paid_interval_seconds": 0, "backoff_seconds": 0},
+                pacer=RequestPacer(clock=lambda: clock[0]),
+                request_runner=runner,
+                callbacks=DiscussionCallbacks(on_session_ended=abort_on_end),
+            )
+
+            # N7: wait_for_events() was removed as unnecessary blocking surface.
+            self.assertFalse(hasattr(engine, "wait_for_events"))
+
+            with self.assertRaises(SystemExit):
+                engine.run()
+
+            # Ownership and drainer state must be completely clean despite SystemExit in on_session_ended.
+            self.assertEqual(engine.session_status, "completed")
+            self.assertFalse(engine.is_running)
+            self.assertIsNone(engine._active_operation)
+            self.assertFalse(engine.has_pending_events())
+
+            # Next summary retry must be accepted immediately; also test BaseException during summary retry.
+            engine.set_callbacks(DiscussionCallbacks(on_status=lambda _msg: (_ for _ in ()).throw(SystemExit(98))))
+            engine.prepare_summary_retry({"openai": "fake-key"}, engine.routing_config)
+            with self.assertRaises(SystemExit):
+                engine.generate_summary_only()
+            self.assertFalse(engine.is_running)
+            self.assertIsNone(engine._active_operation)
+            self.assertFalse(engine.has_pending_events())
+            engine.set_callbacks(DiscussionCallbacks())
+            engine.prepare_summary_retry({"openai": "fake-key"}, engine.routing_config)
 
 
 if __name__ == "__main__":

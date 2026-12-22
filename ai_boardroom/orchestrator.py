@@ -144,10 +144,8 @@ class DiscussionEngine:
         self._request_runner = request_runner or api_transport.run_request
         self._lock = threading.RLock()
         self._event_lock = threading.Lock()
-        self._event_cond = threading.Condition(self._event_lock)
         self._event_queue = deque()
         self._draining_events = False
-        self._draining_thread_id = None
         self._draining_operation_id = None
         self._pause_sequence = 0
         self._active_pause = None
@@ -259,6 +257,8 @@ class DiscussionEngine:
         with self._lock:
             if self._active_operation is not None:
                 raise RuntimeError("Motor çalışırken özet yenileme hazırlığı yapılamaz.")
+            if self.has_pending_events():
+                raise RuntimeError("Bekleyen bildirimlerin teslimi tamamlanmadan özet yenileme hazırlığı yapılamaz.")
             if catalog_loader is not None:
                 self._catalog_loader = catalog_loader
             self.api_keys = dict(api_keys)
@@ -302,30 +302,24 @@ class DiscussionEngine:
                                    type(cb_exc).__name__)
 
     def _flush_events(self):
-        with self._event_cond:
+        with self._event_lock:
             if self._draining_events or not self._event_queue:
                 return
             self._draining_events = True
-            self._draining_thread_id = threading.get_ident()
         try:
             while True:
-                with self._event_cond:
+                with self._event_lock:
                     self._draining_operation_id = None
                     if not self._event_queue:
                         self._draining_events = False
-                        self._draining_thread_id = None
-                        self._event_cond.notify_all()
                         return
                     name, args, callback, error_cb, op_id, pause_token = self._event_queue.popleft()
                     self._draining_operation_id = op_id
-                    self._event_cond.notify_all()
                 self._invoke_callback(name, args, callback, error_cb, pause_token=pause_token)
         except BaseException:
-            with self._event_cond:
+            with self._event_lock:
                 self._draining_events = False
-                self._draining_thread_id = None
                 self._draining_operation_id = None
-                self._event_cond.notify_all()
             raise
 
     def _has_pending_events_locked(self, operation_id=None):
@@ -338,25 +332,6 @@ class DiscussionEngine:
     def has_pending_events(self, operation_id=None):
         with self._event_lock:
             return self._has_pending_events_locked(operation_id)
-
-    def wait_for_events(self, timeout=None, *, operation_id=None):
-        deadline = None if timeout is None else time.monotonic() + max(0.0, float(timeout))
-        while True:
-            should_flush = False
-            with self._event_cond:
-                if not self._has_pending_events_locked(operation_id):
-                    return True
-                if self._draining_thread_id == threading.get_ident():
-                    return False
-                if not self._draining_events and self._event_queue:
-                    should_flush = True
-                else:
-                    remaining = None if deadline is None else deadline - time.monotonic()
-                    if remaining is not None and remaining <= 0:
-                        return False
-                    self._event_cond.wait(remaining)
-            if should_flush:
-                self._flush_events()
 
     def _clear_active_pause(self, pause_token=None):
         with self._event_lock:
@@ -511,6 +486,8 @@ class DiscussionEngine:
                 raise RuntimeError("Bu tartışma motoru zaten çalışıyor.")
             if self._run_started:
                 raise RuntimeError("Bu tartışma oturumu zaten çalıştırıldı.")
+            if self.has_pending_events():
+                raise RuntimeError("Bekleyen bildirimlerin teslimi tamamlanmadan tartışma başlatılamaz.")
             self._operation_sequence += 1
             op_id = self._operation_sequence
             self._active_operation = "discussion"
@@ -600,26 +577,26 @@ class DiscussionEngine:
             self._emit("on_error", self.last_error)
         finally:
             with self._lock:
-                self.accepting_messages = False
-                state = None
                 try:
-                    state = self._write_checkpoint()
-                    if self.session_path and self.session_status != "completed":
-                        save_incomplete_report(self.session_path, self.project, self.transcript, state)
-                except Exception:
-                    self.session_status = "save_failed"
-                    self._enqueue_event("on_error", "Kayıt diske yazılamadı. Uygulamayı kapatmadan konuşmayı dışa aktarın.")
-                if state is not None:
-                    self._enqueue_event("on_state_changed", state)
-                self._enqueue_event("on_session_ended", self.session_status)
+                    self.accepting_messages = False
+                    state = None
+                    try:
+                        state = self._write_checkpoint()
+                        if self.session_path and self.session_status != "completed":
+                            save_incomplete_report(self.session_path, self.project, self.transcript, state)
+                    except Exception:
+                        self.session_status = "save_failed"
+                        self._enqueue_event("on_error", "Kayıt diske yazılamadı. Uygulamayı kapatmadan konuşmayı dışa aktarın.")
+                    if state is not None:
+                        self._enqueue_event("on_state_changed", state)
+                    self._enqueue_event("on_session_ended", self.session_status)
+                finally:
+                    self.is_running = False
+                    self._active_operation = None
+                    with self._event_lock:
+                        self._active_operation_id = None
+                        self._active_operation_callbacks = None
             self._flush_events()
-            self.wait_for_events(operation_id=op_id)
-            with self._lock:
-                self.is_running = False
-                self._active_operation = None
-                with self._event_lock:
-                    self._active_operation_id = None
-                    self._active_operation_callbacks = None
 
     def _pause_round(self, round_number, status):
         self._check_stop()
@@ -866,6 +843,8 @@ class DiscussionEngine:
         with self._lock:
             if self._active_operation is not None:
                 raise RuntimeError("Motor başka bir işlem yürütürken özet yenilenemez.")
+            if self.has_pending_events():
+                raise RuntimeError("Bekleyen bildirimlerin teslimi tamamlanmadan özet yenilenemez.")
             if self.completed_rounds != self.rounds or self.session_status == "review_required":
                 raise RuntimeError("Tüm turlar tamamlanmadan nihai rapor üretilemez.")
             self._operation_sequence += 1
@@ -879,14 +858,13 @@ class DiscussionEngine:
             summary, prov, mdl = self.synthesize(provider, model)
             return summary, f"{PROVIDER_LABELS.get(prov, prov)} · {mdl}"
         finally:
-            self._flush_events()
-            self.wait_for_events(operation_id=op_id)
             with self._lock:
                 self.is_running = False
                 self._active_operation = None
                 with self._event_lock:
                     self._active_operation_id = None
                     self._active_operation_callbacks = None
+            self._flush_events()
 
     # ------------------------------------------------------------------
     # Meta blok ayristirma / uygulama
