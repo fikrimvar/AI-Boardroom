@@ -116,6 +116,9 @@ class DiscussionEngine:
         self.plan_detail = resolve_plan_detail(self.discussion_options)
         self.is_running = False
         self._active_operation = None
+        self._operation_sequence = 0
+        self._active_operation_id = None
+        self._active_operation_callbacks = None
         self._run_started = False
         self.is_paused = False
         self.transcript = []
@@ -141,8 +144,13 @@ class DiscussionEngine:
         self._request_runner = request_runner or api_transport.run_request
         self._lock = threading.RLock()
         self._event_lock = threading.Lock()
+        self._event_cond = threading.Condition(self._event_lock)
         self._event_queue = deque()
         self._draining_events = False
+        self._draining_thread_id = None
+        self._draining_operation_id = None
+        self._pause_sequence = 0
+        self._active_pause = None
         self._pause_callback_error = None
         self.accepting_messages = True
         self.user_instructions = []
@@ -261,14 +269,18 @@ class DiscussionEngine:
             self._stop_event.clear()
 
     def set_callbacks(self, callbacks=None):
-        self.callbacks = callbacks or DiscussionCallbacks()
-
-    def _enqueue_event(self, name, *args):
         with self._event_lock:
-            self._event_queue.append((name, args))
+            self.callbacks = callbacks or DiscussionCallbacks()
 
-    def _invoke_callback(self, name, *args):
-        callback = getattr(self.callbacks, name, None)
+    def _enqueue_event(self, name, *args, pause_token=None):
+        with self._event_lock:
+            target = self._active_operation_callbacks or self.callbacks
+            callback = getattr(target, name, None)
+            error_cb = getattr(target, "on_callback_error", None)
+            op_id = self._active_operation_id
+            self._event_queue.append((name, args, callback, error_cb, op_id, pause_token))
+
+    def _invoke_callback(self, name, args, callback, error_cb, pause_token=None):
         if callback is None:
             return
         try:
@@ -278,10 +290,10 @@ class DiscussionEngine:
             record = {"callback": name, "error_type": error_type}
             with self._event_lock:
                 self.callback_errors.append(record)
-                if name == "on_round_paused" and self.is_paused:
-                    self._pause_callback_error = error_type
+                if (name == "on_round_paused" and pause_token is not None
+                        and self._active_pause == pause_token and self.is_paused):
+                    self._pause_callback_error = (pause_token, error_type)
             logger.warning("DiscussionEngine callback '%s' failed (%s)", name, error_type)
-            error_cb = getattr(self.callbacks, "on_callback_error", None)
             if error_cb is not None and name != "on_callback_error":
                 try:
                     error_cb(name, exc)
@@ -290,22 +302,83 @@ class DiscussionEngine:
                                    type(cb_exc).__name__)
 
     def _flush_events(self):
-        with self._event_lock:
-            if self._draining_events:
+        with self._event_cond:
+            if self._draining_events or not self._event_queue:
                 return
             self._draining_events = True
+            self._draining_thread_id = threading.get_ident()
         try:
             while True:
-                with self._event_lock:
+                with self._event_cond:
+                    self._draining_operation_id = None
                     if not self._event_queue:
                         self._draining_events = False
+                        self._draining_thread_id = None
+                        self._event_cond.notify_all()
                         return
-                    name, args = self._event_queue.popleft()
-                self._invoke_callback(name, *args)
+                    name, args, callback, error_cb, op_id, pause_token = self._event_queue.popleft()
+                    self._draining_operation_id = op_id
+                    self._event_cond.notify_all()
+                self._invoke_callback(name, args, callback, error_cb, pause_token=pause_token)
         except BaseException:
-            with self._event_lock:
+            with self._event_cond:
                 self._draining_events = False
+                self._draining_thread_id = None
+                self._draining_operation_id = None
+                self._event_cond.notify_all()
             raise
+
+    def _has_pending_events_locked(self, operation_id=None):
+        if operation_id is None:
+            return bool(self._event_queue) or self._draining_events
+        if self._draining_events and self._draining_operation_id == operation_id:
+            return True
+        return any(item[4] == operation_id for item in self._event_queue)
+
+    def has_pending_events(self, operation_id=None):
+        with self._event_lock:
+            return self._has_pending_events_locked(operation_id)
+
+    def wait_for_events(self, timeout=None, *, operation_id=None):
+        deadline = None if timeout is None else time.monotonic() + max(0.0, float(timeout))
+        while True:
+            should_flush = False
+            with self._event_cond:
+                if not self._has_pending_events_locked(operation_id):
+                    return True
+                if self._draining_thread_id == threading.get_ident():
+                    return False
+                if not self._draining_events and self._event_queue:
+                    should_flush = True
+                else:
+                    remaining = None if deadline is None else deadline - time.monotonic()
+                    if remaining is not None and remaining <= 0:
+                        return False
+                    self._event_cond.wait(remaining)
+            if should_flush:
+                self._flush_events()
+
+    def _clear_active_pause(self, pause_token=None):
+        with self._event_lock:
+            if pause_token is None or self._active_pause == pause_token:
+                self._active_pause = None
+                if (pause_token is not None and self._pause_callback_error
+                        and self._pause_callback_error[0] == pause_token):
+                    self._pause_callback_error = None
+
+    def _get_pause_error(self, pause_token):
+        with self._event_lock:
+            if self._pause_callback_error and self._pause_callback_error[0] == pause_token:
+                return self._pause_callback_error[1]
+            return None
+
+    def _consume_pause_error(self, pause_token):
+        with self._event_lock:
+            if self._pause_callback_error and self._pause_callback_error[0] == pause_token:
+                err = self._pause_callback_error[1]
+                self._pause_callback_error = None
+                return err
+            return None
 
     def _emit(self, name, *args):
         self._enqueue_event(name, *args)
@@ -438,9 +511,14 @@ class DiscussionEngine:
                 raise RuntimeError("Bu tartışma motoru zaten çalışıyor.")
             if self._run_started:
                 raise RuntimeError("Bu tartışma oturumu zaten çalıştırıldı.")
+            self._operation_sequence += 1
+            op_id = self._operation_sequence
             self._active_operation = "discussion"
             self._run_started = True
             self.is_running = True
+            with self._event_lock:
+                self._active_operation_id = op_id
+                self._active_operation_callbacks = self.callbacks
         try:
             self.checkpoint()
             restore_stage, self._restore_stage = self._restore_stage, None
@@ -533,27 +611,39 @@ class DiscussionEngine:
                     self._enqueue_event("on_error", "Kayıt diske yazılamadı. Uygulamayı kapatmadan konuşmayı dışa aktarın.")
                 if state is not None:
                     self._enqueue_event("on_state_changed", state)
-                self.is_running = False
-                self._active_operation = None
                 self._enqueue_event("on_session_ended", self.session_status)
             self._flush_events()
+            self.wait_for_events(operation_id=op_id)
+            with self._lock:
+                self.is_running = False
+                self._active_operation = None
+                with self._event_lock:
+                    self._active_operation_id = None
+                    self._active_operation_callbacks = None
 
     def _pause_round(self, round_number, status):
         self._check_stop()
         with self._lock:
+            self._pause_sequence += 1
+            pause_token = (self._pause_sequence, round_number)
             self.is_paused = True
             self.session_status = status
-            self._pause_callback_error = None
+            with self._event_lock:
+                self._active_pause = pause_token
+                self._pause_callback_error = None
             self._checkpoint_locked()
-            self._enqueue_event("on_round_paused", round_number)
+            self._enqueue_event("on_round_paused", round_number, pause_token=pause_token)
         self._flush_events()
-        while self.is_paused and not self._pause_callback_error:
-            self._check_stop()
-            self._stop_event.wait(0.05)
-        if self._pause_callback_error:
-            err, self._pause_callback_error = self._pause_callback_error, None
-            self.stop()
-            raise CallbackError("on_round_paused", err)
+        try:
+            while self.is_paused and not self._get_pause_error(pause_token):
+                self._check_stop()
+                self._stop_event.wait(0.05)
+            err = self._consume_pause_error(pause_token)
+            if err:
+                self.stop()
+                raise CallbackError("on_round_paused", err)
+        finally:
+            self._clear_active_pause(pause_token)
         self._check_stop()
         with self._lock:
             self.session_status = "running"
@@ -667,6 +757,7 @@ class DiscussionEngine:
         with self._lock:
             if self.session_status != "awaiting_plan":
                 self.is_paused = False
+                self._clear_active_pause()
 
     def unanswered_user_question_ids(self):
         with self._lock:
@@ -683,6 +774,7 @@ class DiscussionEngine:
             self.plan_approved = True
             self.accepting_messages = False
             self.is_paused = False
+            self._clear_active_pause()
             return True
 
     def request_extra_round(self, participants, instruction=""):
@@ -699,6 +791,7 @@ class DiscussionEngine:
                 "participants": names, "instruction": instruction.strip()[:400],
             })
             self.is_paused = False
+            self._clear_active_pause()
             return True
 
     def missing_round_roles(self):
@@ -741,12 +834,14 @@ class DiscussionEngine:
                 return False
             self._pending_handoff = {"speaker": speaker, "provider": entry["provider"], "model": entry["id"]}
             self.is_paused = False
+            self._clear_active_pause()
             return True
 
     def stop(self):
         self.accepting_messages = False
         self._stop_event.set()
         self.is_paused = False
+        self._clear_active_pause()
 
     def save_summary_result(self, summary, source):
         with self._lock:
@@ -773,15 +868,25 @@ class DiscussionEngine:
                 raise RuntimeError("Motor başka bir işlem yürütürken özet yenilenemez.")
             if self.completed_rounds != self.rounds or self.session_status == "review_required":
                 raise RuntimeError("Tüm turlar tamamlanmadan nihai rapor üretilemez.")
+            self._operation_sequence += 1
+            op_id = self._operation_sequence
             self._active_operation = "summary"
             self.is_running = True
+            with self._event_lock:
+                self._active_operation_id = op_id
+                self._active_operation_callbacks = self.callbacks
         try:
             summary, prov, mdl = self.synthesize(provider, model)
             return summary, f"{PROVIDER_LABELS.get(prov, prov)} · {mdl}"
         finally:
+            self._flush_events()
+            self.wait_for_events(operation_id=op_id)
             with self._lock:
                 self.is_running = False
                 self._active_operation = None
+                with self._event_lock:
+                    self._active_operation_id = None
+                    self._active_operation_callbacks = None
 
     # ------------------------------------------------------------------
     # Meta blok ayristirma / uygulama

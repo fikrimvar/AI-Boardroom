@@ -821,6 +821,445 @@ class HeadlessEngineAndWorkerTests(unittest.TestCase):
             self.assertEqual(delivered, [[], ["M1"]])
             self.assertEqual(engine.snapshot()["pending_user_message_ids"], ["M1"])
 
+    def test_delayed_round_pause_callback_error_does_not_fail_next_round_or_approved_plan(self):
+        import threading
+        import time
+        from ai_boardroom.orchestrator import DiscussionCallbacks, DiscussionEngine
+        from ai_boardroom.routing import RequestPacer
+
+        with tempfile.TemporaryDirectory(prefix="boardroom-n2-") as tmp:
+            session_dir = Path(tmp)
+            round1_call_started = threading.Event()
+            release_round1_call = threading.Event()
+            note_state_blocked = threading.Event()
+            release_note_state = threading.Event()
+            pause1_entered = threading.Event()
+            fail_pause1 = threading.Event()
+            calls = []
+            plan_accepted = []
+            pause_events = []
+            cb_error_names = []
+            secret = "SECRET-N2-DELAYED-TOKEN"
+
+            def runner(**req):
+                calls.append(req["model"])
+                if len(calls) == 1:
+                    round1_call_started.set()
+                    release_round1_call.wait(5)
+                    return {"text": "Tur 1 görüşü.\n---META---\nGÖRÜŞ: Test | Tur1 | Gerekçe",
+                            "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+                if len(calls) == 2:
+                    return {"text": "Tur 2 görüşü.\n---META---\nGÖRÜŞ: Test | Tur2 | Gerekçe",
+                            "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+                return {"text": "# Nihai Plan\nOnaylı özet.", "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+
+            def on_state(state):
+                if state.get("pending_user_message_ids") and not note_state_blocked.is_set():
+                    note_state_blocked.set()
+                    release_note_state.wait(5)
+
+            def on_pause(rnd):
+                pause_events.append(rnd)
+                if rnd == 1:
+                    pause1_entered.set()
+                    fail_pause1.wait(5)
+                    raise RuntimeError(f"delayed pause failure: {secret}")
+                if rnd == 2:
+                    plan_accepted.append(engine.request_plan("reviewed"))
+
+            clock = [1000.0]
+            engine = DiscussionEngine(
+                "N2 gecikmiş duraklatma hatası testi",
+                [{"name": "Mimar", "role": "Test", "provider": "openai", "model": "fake-a"}],
+                2, {"openai": "fake-key"},
+                summary_provider="openai", summary_model="fake-a",
+                session_path=session_dir,
+                routing_config={"mode": "paid", "paid_enabled": True, "automatic_fallback": False,
+                                "max_retries": 0, "paid_interval_seconds": 0, "backoff_seconds": 0},
+                pacer=RequestPacer(clock=lambda: clock[0]),
+                request_runner=runner,
+                require_plan_approval=True,
+                callbacks=DiscussionCallbacks(
+                    on_state_changed=on_state,
+                    on_round_paused=on_pause,
+                    on_callback_error=lambda name, exc: cb_error_names.append((name, type(exc).__name__)),
+                ),
+            )
+
+            t_engine = threading.Thread(target=engine.run)
+            t_user = threading.Thread(target=lambda: engine.submit_user_message("Kontrol notu"))
+            t_engine.start()
+            try:
+                self.assertTrue(round1_call_started.wait(5))
+                t_user.start()
+                self.assertTrue(note_state_blocked.wait(5))
+                release_round1_call.set()
+
+                # Wait until engine reaches round 1 pause and has queued on_round_paused(1) behind t_user's callback.
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and not (
+                    engine.is_paused and engine.session_status == "paused"
+                    and any(item[0] == "on_round_paused" for item in list(engine._event_queue))
+                ):
+                    time.sleep(0.01)
+                self.assertEqual(engine.session_status, "paused")
+                time.sleep(0.05)  # ensure t_engine has passed _flush_events() and entered the pause wait loop
+
+                # Release t_user so t_user starts executing on_round_paused(1) and blocks inside it.
+                release_note_state.set()
+                self.assertTrue(pause1_entered.wait(5))
+
+                # Controller resumes round 1 while on_round_paused(1) is still delayed on t_user.
+                engine.resume()
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and not (engine.is_paused and engine.session_status == "awaiting_plan"):
+                    time.sleep(0.01)
+                self.assertEqual(engine.session_status, "awaiting_plan")
+
+                # Now round 1's stale on_round_paused(1) fails while round 2 is awaiting plan approval.
+                fail_pause1.set()
+                t_user.join(5)
+                t_engine.join(5)
+                self.assertFalse(t_user.is_alive())
+                self.assertFalse(t_engine.is_alive())
+            finally:
+                release_round1_call.set()
+                release_note_state.set()
+                fail_pause1.set()
+                engine.stop()
+                if t_user.is_alive():
+                    t_user.join(3)
+                if t_engine.is_alive():
+                    t_engine.join(3)
+
+            self.assertEqual(pause_events, [1, 2])
+            self.assertEqual(plan_accepted, [True])
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(engine.session_status, "completed")
+            self.assertEqual(engine.last_error, "")
+            self.assertIn({"callback": "on_round_paused", "error_type": "RuntimeError"}, engine.callback_errors)
+            self.assertIn(("on_round_paused", "RuntimeError"), cb_error_names)
+            saved = json.loads((session_dir / "transcript.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["status"], "completed")
+            self.assertNotIn(secret, json.dumps(saved, ensure_ascii=False))
+
+    def test_active_round_pause_callback_error_still_fails_safely_with_privacy(self):
+        import threading
+        import time
+        from ai_boardroom.orchestrator import DiscussionCallbacks, DiscussionEngine
+        from ai_boardroom.routing import RequestPacer
+
+        with tempfile.TemporaryDirectory(prefix="boardroom-n2-active-") as tmp:
+            session_dir = Path(tmp)
+            round1_call_started = threading.Event()
+            release_round1_call = threading.Event()
+            note_state_blocked = threading.Event()
+            release_note_state = threading.Event()
+            ended = []
+            secret = "SECRET-ACTIVE-PAUSE-TOKEN"
+
+            def runner(**req):
+                round1_call_started.set()
+                release_round1_call.wait(5)
+                return {"text": "Tur 1.\n---META---\nGÖRÜŞ: Test | Tamam | Gerekçe",
+                        "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+
+            def on_state(state):
+                if state.get("pending_user_message_ids") and not note_state_blocked.is_set():
+                    note_state_blocked.set()
+                    release_note_state.wait(5)
+
+            def on_pause(_rnd):
+                raise RuntimeError(f"active pause boom: {secret}")
+
+            clock = [1000.0]
+            engine = DiscussionEngine(
+                "N2 etkin duraklatma hatası testi",
+                [{"name": "Mimar", "role": "Test", "provider": "openai", "model": "fake-a"}],
+                2, {"openai": "fake-key"},
+                summary_provider="openai", summary_model="fake-a",
+                session_path=session_dir,
+                routing_config={"mode": "paid", "paid_enabled": True, "automatic_fallback": False,
+                                "max_retries": 0, "paid_interval_seconds": 0, "backoff_seconds": 0},
+                pacer=RequestPacer(clock=lambda: clock[0]),
+                request_runner=runner,
+                callbacks=DiscussionCallbacks(
+                    on_state_changed=on_state,
+                    on_round_paused=on_pause,
+                    on_session_ended=ended.append,
+                ),
+            )
+
+            t_engine = threading.Thread(target=engine.run)
+            t_user = threading.Thread(target=lambda: engine.submit_user_message("Not"))
+            t_engine.start()
+            try:
+                self.assertTrue(round1_call_started.wait(5))
+                t_user.start()
+                self.assertTrue(note_state_blocked.wait(5))
+                release_round1_call.set()
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and not (engine.is_paused and engine.session_status == "paused"):
+                    time.sleep(0.01)
+                self.assertEqual(engine.session_status, "paused")
+                release_note_state.set()
+                t_user.join(5)
+                t_engine.join(5)
+            finally:
+                release_round1_call.set()
+                release_note_state.set()
+                engine.stop()
+                if t_user.is_alive():
+                    t_user.join(3)
+                if t_engine.is_alive():
+                    t_engine.join(3)
+
+            self.assertEqual(engine.session_status, "failed")
+            self.assertFalse(engine.is_running)
+            self.assertEqual(ended, ["failed"])
+            self.assertIn("on_round_paused", engine.last_error)
+            self.assertNotIn(secret, engine.last_error)
+
+    def test_run_completion_and_receiver_change_deliver_old_events_only_to_old_receiver(self):
+        import threading
+        import time
+        from ai_boardroom.orchestrator import DiscussionCallbacks, DiscussionEngine
+        from ai_boardroom.routing import RequestPacer
+
+        with tempfile.TemporaryDirectory(prefix="boardroom-n3-") as tmp:
+            session_dir = Path(tmp)
+            round1_call_started = threading.Event()
+            release_round1_call = threading.Event()
+            note_state_blocked = threading.Event()
+            release_note_state = threading.Event()
+            calls = []
+            old_events = {"finished": [], "ended": [], "routing": [], "states": []}
+            new_events = {"finished": [], "ended": [], "routing": [], "states": []}
+
+            def runner(**req):
+                calls.append(req["model"])
+                if len(calls) == 1:
+                    round1_call_started.set()
+                    release_round1_call.wait(5)
+                    return {"text": "Tur 1.\n---META---\nGÖRÜŞ: Test | T1 | Gerekçe",
+                            "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+                if len(calls) == 2:
+                    return {"text": "Tur 2.\n---META---\nGÖRÜŞ: Test | T2 | Gerekçe",
+                            "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+                if len(calls) == 3:
+                    return {"text": "# İlk Özet", "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+                return {"text": "# Yenilenen Özet", "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+
+            def old_on_state(state):
+                old_events["states"].append(state.get("status"))
+                if state.get("pending_user_message_ids") and not note_state_blocked.is_set():
+                    note_state_blocked.set()
+                    release_note_state.wait(5)
+
+            old_cb = DiscussionCallbacks(
+                on_state_changed=old_on_state,
+                on_finished=lambda summary, transcript, source: old_events["finished"].append(summary),
+                on_session_ended=old_events["ended"].append,
+                on_routing_event=old_events["routing"].append,
+            )
+            new_cb = DiscussionCallbacks(
+                on_state_changed=lambda state: new_events["states"].append(state.get("status")),
+                on_finished=lambda summary, transcript, source: new_events["finished"].append(summary),
+                on_session_ended=new_events["ended"].append,
+                on_routing_event=new_events["routing"].append,
+            )
+
+            clock = [1000.0]
+            engine = DiscussionEngine(
+                "N3 alıcı sahipliği ve bitiş teslimi testi",
+                [{"name": "Mimar", "role": "Test", "provider": "openai", "model": "fake-a"}],
+                2, {"openai": "fake-key"},
+                summary_provider="openai", summary_model="fake-a",
+                session_path=session_dir,
+                routing_config={"mode": "paid", "paid_enabled": True, "automatic_fallback": False,
+                                "max_retries": 0, "paid_interval_seconds": 0, "backoff_seconds": 0},
+                pacer=RequestPacer(clock=lambda: clock[0]),
+                request_runner=runner,
+                require_plan_approval=True,
+                callbacks=old_cb,
+            )
+
+            t_engine = threading.Thread(target=engine.run)
+            t_user = threading.Thread(target=lambda: engine.submit_user_message("Önemli not"))
+            t_engine.start()
+            try:
+                self.assertTrue(round1_call_started.wait(5))
+                t_user.start()
+                self.assertTrue(note_state_blocked.wait(5))
+                release_round1_call.set()
+
+                # Drive round 1 -> round 2 -> plan approval while t_user holds the drain loop.
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and not (engine.is_paused and engine.session_status == "paused"):
+                    time.sleep(0.01)
+                self.assertEqual(engine.session_status, "paused")
+                engine.resume()
+
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and not (engine.is_paused and engine.session_status == "awaiting_plan"):
+                    time.sleep(0.01)
+                self.assertEqual(engine.session_status, "awaiting_plan")
+                self.assertTrue(engine.request_plan("reviewed"))
+
+                # Wait until synthesis & save_summary_result complete while old_cb is still blocked.
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and engine.session_status != "completed":
+                    time.sleep(0.01)
+                self.assertEqual(engine.session_status, "completed")
+                self.assertEqual(len(calls), 3)
+
+                # Give run() time to reach its finally block while old_cb is still blocked.
+                t_engine.join(0.15)
+                # While old_cb is still draining op 1, run() must NOT have completed/released ownership,
+                # yet export_snapshot() must still succeed without deadlock (N1), and switching callbacks
+                # must NOT divert already-queued op 1 events to new_cb.
+                self.assertTrue(t_engine.is_alive(), "run() returned before op 1 completion events were delivered")
+                self.assertTrue(engine.is_running)
+                self.assertEqual(engine.export_snapshot()["session_status"], "completed")
+                with self.assertRaises(RuntimeError):
+                    engine.prepare_summary_retry({"openai": "fake-key"}, engine.routing_config)
+                engine.set_callbacks(new_cb)
+
+                # Release old_cb: old_cb must receive op 1's on_finished & on_session_ended, then run() exits.
+                release_note_state.set()
+                t_user.join(5)
+                t_engine.join(5)
+                self.assertFalse(t_user.is_alive())
+                self.assertFalse(t_engine.is_alive())
+            finally:
+                release_round1_call.set()
+                release_note_state.set()
+                engine.stop()
+                if t_user.is_alive():
+                    t_user.join(3)
+                if t_engine.is_alive():
+                    t_engine.join(3)
+
+            # Once run() returns, op 1's completion events are already delivered to old_cb only.
+            self.assertFalse(engine.is_running)
+            self.assertFalse(engine.has_pending_events())
+            self.assertEqual(len(old_events["finished"]), 1)
+            self.assertIn("# İlk Özet", old_events["finished"][0])
+            self.assertEqual(old_events["ended"], ["completed"])
+            self.assertEqual(new_events["finished"], [])
+            self.assertEqual(new_events["ended"], [])
+            self.assertEqual(new_events["states"], [])
+
+            # Subsequent summary retry must now be accepted and deliver events ONLY to new_cb.
+            old_routing_count = len(old_events["routing"])
+            old_state_count = len(old_events["states"])
+            engine.prepare_summary_retry({"openai": "fake-key"}, engine.routing_config)
+            summary, source = engine.generate_summary_only()
+            engine.save_summary_result(summary, source)
+            self.assertIn("# Yenilenen Özet", summary)
+            self.assertEqual(len(old_events["routing"]), old_routing_count)
+            self.assertEqual(len(old_events["states"]), old_state_count)
+            self.assertGreater(len(new_events["routing"]), 0)
+            self.assertIn("completed", new_events["states"])
+
+    def test_receiver_change_and_concurrent_stop_keep_event_ownership_and_no_deadlock(self):
+        import threading
+        from ai_boardroom.orchestrator import DiscussionCallbacks, DiscussionEngine
+        from ai_boardroom.routing import RequestPacer
+
+        with tempfile.TemporaryDirectory(prefix="boardroom-n3-interact-") as tmp:
+            session_dir = Path(tmp)
+            cb1_entered = threading.Event()
+            release_cb1 = threading.Event()
+            cb1_seen = []
+            cb2_seen = []
+
+            def cb1_state(state):
+                if not cb1_entered.is_set():
+                    cb1_entered.set()
+                    release_cb1.wait(5)
+                cb1_seen.append(list(state.get("pending_user_message_ids", [])))
+
+            cb1 = DiscussionCallbacks(on_state_changed=cb1_state)
+            cb2 = DiscussionCallbacks(on_state_changed=lambda s: cb2_seen.append(list(s.get("pending_user_message_ids", []))))
+
+            engine = DiscussionEngine(
+                "Bağımsız alıcı değişimi testi",
+                [{"name": "Mimar", "role": "Test", "provider": "openai", "model": "fake-a"}],
+                1, {"openai": "fake-key"},
+                summary_provider="openai", summary_model="fake-a",
+                session_path=session_dir,
+                callbacks=cb1,
+            )
+
+            t1 = threading.Thread(target=engine.checkpoint)
+            t1.start()
+            self.assertTrue(cb1_entered.wait(5))
+
+            # Queue M1 BEFORE set_callbacks(cb2), then switch to cb2 and queue M2:
+            # producers must NOT block, M1 stays on cb1, M2 goes to cb2.
+            t2_done = threading.Event()
+            t2 = threading.Thread(target=lambda: (engine.submit_user_message("Eski alıcı mesajı"), t2_done.set()))
+            t2.start()
+            self.assertTrue(t2_done.wait(1.0), "Producer blocked on slow callback before set_callbacks")
+            engine.set_callbacks(cb2)
+            t3_done = threading.Event()
+            t3 = threading.Thread(target=lambda: (engine.submit_user_message("Yeni alıcı mesajı"), t3_done.set()))
+            t3.start()
+            self.assertTrue(t3_done.wait(1.0), "Producer blocked on slow callback after set_callbacks")
+            release_cb1.set()
+            t2.join(5)
+            t3.join(5)
+            t1.join(5)
+            self.assertEqual(cb1_seen, [[], ["M1"]])
+            self.assertEqual(cb2_seen, [["M1", "M2"]])
+
+            # Also verify concurrent stop() triggered from inside a user-thread callback during run().
+            call_started = threading.Event()
+            release_call = threading.Event()
+            stop_triggered = threading.Event()
+            ended = []
+
+            def runner(**req):
+                call_started.set()
+                release_call.wait(5)
+                return {"text": "Yanıt.\n---META---\nGÖRÜŞ: Test | Tamam | Gerekçe",
+                        "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+
+            def on_stop_state(state):
+                if state.get("pending_user_message_ids") and not stop_triggered.is_set():
+                    stop_triggered.set()
+                    engine2.stop()
+                    release_call.set()
+
+            clock = [1000.0]
+            s2_dir = session_dir / "s2"
+            s2_dir.mkdir()
+            engine2 = DiscussionEngine(
+                "Callback içi eşzamanlı durdurma testi",
+                [{"name": "Mimar", "role": "Test", "provider": "openai", "model": "fake-a"}],
+                2, {"openai": "fake-key"},
+                summary_provider="openai", summary_model="fake-a",
+                session_path=s2_dir,
+                routing_config={"mode": "paid", "paid_enabled": True, "automatic_fallback": False,
+                                "max_retries": 0, "paid_interval_seconds": 0, "backoff_seconds": 0},
+                pacer=RequestPacer(clock=lambda: clock[0]),
+                request_runner=runner,
+                callbacks=DiscussionCallbacks(on_state_changed=on_stop_state, on_session_ended=ended.append),
+            )
+            t_run = threading.Thread(target=engine2.run)
+            t_sub = threading.Thread(target=lambda: engine2.submit_user_message("Durdurma tetikleyici"))
+            t_run.start()
+            self.assertTrue(call_started.wait(5))
+            t_sub.start()
+            t_sub.join(5)
+            t_run.join(5)
+            self.assertFalse(t_sub.is_alive())
+            self.assertFalse(t_run.is_alive())
+            self.assertEqual(engine2.session_status, "stopped")
+            self.assertFalse(engine2.is_running)
+            self.assertEqual(ended, ["stopped"])
+
 
 if __name__ == "__main__":
     unittest.main()
