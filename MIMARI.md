@@ -47,7 +47,7 @@ flowchart TB
     TRANSPORT <-->|Model üretim isteği ve yanıtı| API
 ```
 
-`DiscussionEngine`, PyQt6 gerektirmeden saf Python geri çağrıları (`DiscussionCallbacks`) ile çalışır. Masaüstü uygulamasında `ui/workers.py` içindeki `DiscussionWorker` ve `SummaryWorker` (`QThread`), bu motoru Qt arayüzünden ayrı iş parçacıklarında yürütür ve olayları Qt sinyallerine köprüler. Model üretim isteği ise `multiprocessing` kütüphanesinin `spawn` yöntemiyle ayrı bir çocuk süreçte çalışır (`ai_boardroom` paketi içe aktarılırken `PyQt6` yüklenmez). Süre dolduğunda, kullanıcı durdurduğunda veya sıradaki modeli seçtiğinde uygulama bu yerel süreci sonlandırır, bitmesini bekler ve gerekirse zorla kapatır. Hesap bilgisi sorguları `account.py` üzerinden `ui/account_ui.py` içindeki `AccountWorker` iş parçacığında yapılır. [Müzakere motoru](ai_boardroom/orchestrator.py#L83) · [Qt işçi adaptörleri](ai_boardroom/ui/workers.py#L7) · [Model çağrısı](ai_boardroom/api_transport.py#L124) · [Hesap sorgusu](ai_boardroom/account.py#L11)
+`DiscussionEngine`, PyQt6 gerektirmeden saf Python geri çağrıları (`DiscussionCallbacks`) ile çalışır. Masaüstü uygulamasında `ui/workers.py` içindeki `DiscussionWorker` ve `SummaryWorker` (`QThread`), bu motoru Qt arayüzünden ayrı iş parçacıklarında yürütür ve olayları Qt sinyallerine köprüler. Model üretim isteği ise `multiprocessing` kütüphanesinin `spawn` yöntemiyle ayrı bir çocuk süreçte çalışır (`ai_boardroom` paketi ve 13 işlevsel çekirdek modülü içe aktarılırken `PyQt6` yüklenmez; yalnızca masaüstü GUI giriş noktaları olan `main.py` ve `__main__.py` PyQt6 yükler). Süre dolduğunda, kullanıcı durdurduğunda veya sıradaki modeli seçtiğinde uygulama bu yerel süreci sonlandırır, bitmesini bekler ve gerekirse zorla kapatır. Hesap bilgisi sorguları `account.py` üzerinden `ui/account_ui.py` içindeki `AccountWorker` iş parçacığında yapılır. [Müzakere motoru](ai_boardroom/orchestrator.py#L96) · [Qt işçi adaptörleri](ai_boardroom/ui/workers.py#L7) · [Model çağrısı](ai_boardroom/api_transport.py#L124) · [Hesap sorgusu](ai_boardroom/account.py#L11)
 
 ## Bir oturumun akışı
 
@@ -96,14 +96,14 @@ sequenceDiagram
     end
 ```
 
-1. [**Tartışmayı Başlat**](ai_boardroom/ui/main_window.py#L443), `session_service.py` üzerinden konu, katılımcı ve katman kurallarını doğrulayıp `DiscussionEngine` + `DiscussionWorker` ikilisini başlatır. Motor, `prompts.py` aracılığıyla ilgili role başlangıç şartlarını, kronolojik kullanıcı müdahalelerini, önceki turun kısaltılmış konuşma kaydını, o ana kadarki tur bağlamını ve yapılandırılmış müzakere belleğini verir. [Önceki tur bağlamı](ai_boardroom/orchestrator.py#L879) · [Tur prompt derleyici](ai_boardroom/prompts.py#L13)
-2. [**Soru, itiraz ve güncellemeler**](ai_boardroom/orchestrator.py#L264) kayda kimlikleriyle eklenir. Kurula sorulan kullanıcı soruları birden fazla rolün yanıtını saklayabilir. Model yanıtındaki `META` alanı `negotiation.py` ile baştan veya sondan güvenle ayrılır; asıl görüş korunur. Ortak destek değerlendirmesi, son tam kurul turundaki geçerli destekleri, sonraki karşı oyları, açık itirazları ve yeniden inceleme işaretlerini esas alır. [Yanıt ayrıştırma](ai_boardroom/negotiation.py#L81) · [Ortak destek hesabı](ai_boardroom/negotiation.py#L181)
-3. **Eksik yanıtlar** oturum kaydında korunur. Kalan roller değerlendirildikten sonra kullanıcı eksik rolü yeniden deneyebilir veya uygun bir model varsa devri seçebilir. Ücretli plan profilinde token sınırına takılan yanıt için sistem sonraki denemenin tavanını hesaplar. İstek, kullanıcı **Tavanı Artır ve Dene** seçtiğinde gönderilir. [Yeniden deneme hesabı](ai_boardroom/orchestrator.py#L1015)
-4. [**Planı Hazırla**](ai_boardroom/ui/main_window.py#L598) seçilince başkan modeli tartışmanın temizlenmiş dayanaklarından bir uygulama görevi üretir. [`plan_review`](ai_boardroom/plan_options.py#L101) başlangıç şartlarının ve kullanıcı müdahalelerinin plandaki karşılıklarını bölüm ve adım bazında denetler. Rapor diske yazılırken uygulama planı en üste, kanıtlar ve konuşmalar altına yerleştirilir. [Dayanak raporu](ai_boardroom/negotiation.py#L246) · [Başkanın çağrısı](ai_boardroom/orchestrator.py#L1425)
+1. [**Tartışmayı Başlat**](ai_boardroom/ui/main_window.py#L447), `session_service.py` üzerinden konu, katılımcı ve katman kurallarını doğrulayıp `DiscussionEngine` + `DiscussionWorker` ikilisini başlatır. Motor, `prompts.py` aracılığıyla ilgili role başlangıç şartlarını, kronolojik kullanıcı müdahalelerini, önceki turun kısaltılmış konuşma kaydını, o ana kadarki tur bağlamını ve yapılandırılmış müzakere belleğini verir. [Önceki tur bağlamı](ai_boardroom/orchestrator.py#L953) · [Tur prompt derleyici](ai_boardroom/prompts.py#L13)
+2. [**Soru, itiraz ve güncellemeler**](ai_boardroom/orchestrator.py#L306) kayda kimlikleriyle eklenir. Kurula sorulan kullanıcı soruları birden fazla rolün yanıtını saklayabilir. Model yanıtındaki `META` alanı `negotiation.py` ile baştan veya sondan güvenle ayrılır; asıl görüş korunur. Ortak destek değerlendirmesi, son tam kurul turundaki geçerli destekleri, sonraki karşı oyları, açık itirazları ve yeniden inceleme işaretlerini esas alır. [Yanıt ayrıştırma](ai_boardroom/negotiation.py#L81) · [Ortak destek hesabı](ai_boardroom/negotiation.py#L181)
+3. **Eksik yanıtlar** oturum kaydında korunur. Kalan roller değerlendirildikten sonra kullanıcı eksik rolü yeniden deneyebilir veya uygun bir model varsa devri seçebilir. Ücretli plan profilinde token sınırına takılan yanıt için sistem sonraki denemenin tavanını hesaplar. İstek, kullanıcı **Tavanı Artır ve Dene** seçtiğinde gönderilir. [Yeniden deneme hesabı](ai_boardroom/orchestrator.py#L1089)
+4. [**Planı Hazırla**](ai_boardroom/ui/main_window.py#L608) seçilince başkan modeli tartışmanın temizlenmiş dayanaklarından bir uygulama görevi üretir. [`plan_review`](ai_boardroom/plan_options.py#L101) başlangıç şartlarının ve kullanıcı müdahalelerinin plandaki karşılıklarını bölüm ve adım bazında denetler. Rapor diske yazılırken uygulama planı en üste, kanıtlar ve konuşmalar altına yerleştirilir. [Dayanak raporu](ai_boardroom/negotiation.py#L246) · [Başkanın çağrısı](ai_boardroom/orchestrator.py#L1500)
 
 ## Dosya haritası
 
-### Çekirdek katman (PyQt6 bağımsız)
+### Çekirdek katman (PyQt6 bağımsız — 13 işlevsel modül)
 
 | Dosya | Sorumluluğu |
 | --- | --- |
@@ -121,11 +121,11 @@ sequenceDiagram
 | [`orchestrator.py`](ai_boardroom/orchestrator.py) | PyQt6 bağımsız `DiscussionEngine` ve `DiscussionCallbacks`; tur yaşam döngüsü, durum yönetimi, müdahaleler, model devri ve başkan çağrısı. |
 | [`session_service.py`](ai_boardroom/session_service.py) | Oturum başlatma/devam/özet-tekrar doğrulaması, yarım oturum kurtarma, devir adayları ve dışa aktarım servisleri. |
 
-### Masaüstü arayüz katmanı (`ai_boardroom/ui/` ve başlatıcılar)
+### Masaüstü giriş noktaları ve arayüz katmanı (PyQt6)
 
 | Dosya | Sorumluluğu |
 | --- | --- |
-| [`Baslat.bat`](Baslat.bat), [`__main__.py`](ai_boardroom/__main__.py) ve [`main.py`](ai_boardroom/main.py) | Windows başlatıcısı ve ince masaüstü giriş noktası (`QApplication` + `MainWindow` bağlama). |
+| [`Baslat.bat`](Baslat.bat), [`__main__.py`](ai_boardroom/__main__.py) ve [`main.py`](ai_boardroom/main.py) | Windows başlatıcısı ve PyQt6 masaüstü GUI giriş noktaları (`QApplication` + `MainWindow` bağlama; import anında PyQt6 gerektirir). |
 | [`ui/main_window.py`](ai_boardroom/ui/main_window.py) | Ana pencere (`MainWindow`), sekmelerin bağlanması, oturum akışı koordinasyonu ve kurtarma/uyarı şeritleri. |
 | [`ui/workers.py`](ai_boardroom/ui/workers.py) | `DiscussionWorker` ve `SummaryWorker` (`QThread` adaptörleri ve Qt sinyal köprüsü). |
 | [`ui/boardroom_ui.py`](ai_boardroom/ui/boardroom_ui.py) | Tartışma sekmesi (`BoardroomPanel`), konu/seçenek alanı, konuşma akışı, müdahale çubuğu, ek tur ve devir diyalogları. |

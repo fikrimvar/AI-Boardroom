@@ -141,7 +141,7 @@ Uygulama ayrı bir veritabanı dosyası veya kurulu ayar dosyası gerektirmez; i
 Bir oturumun arayüzden model çağrısına ve yerel rapora nasıl ulaştığını [Mimari ve Kod Bağlam Haritası](MIMARI.md), bilinen teknik borçları ve sonraki adımları [Yol Haritası](YOL_HARITASI.md), uygulamanın aynı senaryoda farklı model kadrolarıyla ürettiği gerçek çıktıları [Giriş Kadrosu Raporu](ORNEK_RAPOR_GIRIS.md) ile [Ekonomik · Uzman Başkan Raporu](ORNEK_RAPOR_UZMAN_BASKAN.md), çıkan planın harici bir ücretsiz modele devredilerek doğrulandığı testi ise [Örnek Plan Anlama Testi](ORNEK_PLAN_ANLAMA_TESTI.md) gösterir.
 
 ```text
-ai_boardroom/      PyQt6 bağımsız çekirdek motor, oturum servisi, yönlendirme, katalog ve kayıt katmanı
+ai_boardroom/      PyQt6 bağımsız 13 çekirdek modül (motor, servis, yönlendirme, katalog, kayıt) ve GUI başlatıcıları (main.py, __main__.py)
 ai_boardroom/ui/   PyQt6 masaüstü arayüz panelleri, ana pencere ve QThread işçi adaptörleri
 tests/             Otomatik birim/mimari testleri ve çevrimdışı Qt arayüz testi
 tools/             Windows kısayolu ve gerçek API kontrol araçları
