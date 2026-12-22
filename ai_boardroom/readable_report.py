@@ -8,7 +8,8 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .session_log import atomic_write, cancellation_details, question_answers, session_status_label
+from .session_log import cancellation_details, question_answers, session_status_label
+from .storage import atomic_write
 
 CODE_LABELS = {
     "D": "Öneri",

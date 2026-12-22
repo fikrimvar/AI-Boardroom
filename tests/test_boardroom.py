@@ -548,7 +548,7 @@ class BoardroomTests(unittest.TestCase):
     def test_atomic_replace_failure_preserves_previous_file(self):
         destination = self.path / "file.json"
         destination.write_text("old", encoding="utf-8")
-        with patch("ai_boardroom.session_log.os.replace", side_effect=OSError("disk")):
+        with patch("ai_boardroom.storage.os.replace", side_effect=OSError("disk")):
             with self.assertRaises(OSError):
                 atomic_write(destination, "new")
         self.assertEqual(destination.read_text(), "old")

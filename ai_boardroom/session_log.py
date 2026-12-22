@@ -1,6 +1,4 @@
 import json
-import os
-import tempfile
 from dataclasses import dataclass
 from html import escape
 from textwrap import shorten
@@ -9,6 +7,7 @@ from datetime import datetime
 
 from .config import SESSIONS_DIR
 from .plan_options import CODE_POLICIES, OUTPUT_LIMITS, PLAN_DETAILS, PROJECT_SCALES, normalize_plan_options, resolve_plan_detail
+from .storage import atomic_write
 
 PLAN_SECTION_TITLE = "Nihai öneri ve uygulanabilir sonraki adımlar"
 PLAN_BODY_HEADING = "### Modelin önerisi — insan incelemesi gerekli"
@@ -53,20 +52,6 @@ def new_session_dir(project_text):
     session_path = SESSIONS_DIR / dir_name
     session_path.mkdir(parents=True, exist_ok=True)
     return session_path
-
-
-def atomic_write(path, content):
-    """Keep the last valid file if writing the replacement fails."""
-    fd, temporary = tempfile.mkstemp(prefix=".boardroom-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
 
 
 def save_transcript_json(session_path, project, transcript, **state):

@@ -7,17 +7,8 @@ import math
 import threading
 import time
 
-from .config import OPENROUTER_MODELS, PAID_PLAN_MODELS
+from .config import DEFAULT_ROUTING, OPENROUTER_MODELS, PAID_PLAN_MODELS
 from .model_catalog import fetch_catalog, has_paid_text_price, is_free
-
-DEFAULT_ROUTING = {
-    "mode": "free", "paid_enabled": False, "automatic_fallback": True,
-    "free_interval_seconds": 6, "paid_interval_seconds": 3, "max_retries": 1,
-    "backoff_seconds": 20, "max_fallbacks": 3,
-    "free_fallbacks": list(OPENROUTER_MODELS), "paid_fallbacks": [],
-    "free_catalog_fallback": True, "free_max_fallbacks": 0, "free_retry_same_model": False,
-    "response_timeout_seconds": 60,
-}
 
 
 class PolicyError(RuntimeError):

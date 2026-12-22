@@ -4,7 +4,7 @@ from decimal import Decimal, InvalidOperation
 import json
 
 from .config import CONFIG_DIR
-from .session_log import atomic_write
+from .storage import atomic_write
 
 CATALOG_FILE = CONFIG_DIR / "openrouter_models.json"
 CATALOG_VERSION = 1
