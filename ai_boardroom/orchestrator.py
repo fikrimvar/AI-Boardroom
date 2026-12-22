@@ -4,7 +4,7 @@ import queue
 import threading
 import json
 import time
-from collections import Counter
+from collections import Counter, deque
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -140,6 +140,10 @@ class DiscussionEngine:
         self._current_request_id = None
         self._request_runner = request_runner or api_transport.run_request
         self._lock = threading.RLock()
+        self._event_lock = threading.Lock()
+        self._event_queue = deque()
+        self._draining_events = False
+        self._pause_callback_error = None
         self.accepting_messages = True
         self.user_instructions = []
         self.user_objections = []
@@ -259,18 +263,23 @@ class DiscussionEngine:
     def set_callbacks(self, callbacks=None):
         self.callbacks = callbacks or DiscussionCallbacks()
 
-    def _emit(self, name, *args):
+    def _enqueue_event(self, name, *args):
+        with self._event_lock:
+            self._event_queue.append((name, args))
+
+    def _invoke_callback(self, name, *args):
         callback = getattr(self.callbacks, name, None)
         if callback is None:
-            return True
+            return
         try:
             callback(*args)
-            return True
         except Exception as exc:
             error_type = type(exc).__name__
             record = {"callback": name, "error_type": error_type}
-            with self._lock:
+            with self._event_lock:
                 self.callback_errors.append(record)
+                if name == "on_round_paused" and self.is_paused:
+                    self._pause_callback_error = error_type
             logger.warning("DiscussionEngine callback '%s' failed (%s)", name, error_type)
             error_cb = getattr(self.callbacks, "on_callback_error", None)
             if error_cb is not None and name != "on_callback_error":
@@ -279,7 +288,28 @@ class DiscussionEngine:
                 except Exception as cb_exc:
                     logger.warning("DiscussionEngine callback 'on_callback_error' failed (%s)",
                                    type(cb_exc).__name__)
-            return False
+
+    def _flush_events(self):
+        with self._event_lock:
+            if self._draining_events:
+                return
+            self._draining_events = True
+        try:
+            while True:
+                with self._event_lock:
+                    if not self._event_queue:
+                        self._draining_events = False
+                        return
+                    name, args = self._event_queue.popleft()
+                self._invoke_callback(name, *args)
+        except BaseException:
+            with self._event_lock:
+                self._draining_events = False
+            raise
+
+    def _emit(self, name, *args):
+        self._enqueue_event(name, *args)
+        self._flush_events()
 
     def _write_checkpoint(self):
         with self._lock:
@@ -288,55 +318,72 @@ class DiscussionEngine:
                 save_transcript_json(self.session_path, self.project, self.transcript, **state)
             return state
 
+    def _checkpoint_locked(self):
+        state = self._write_checkpoint()
+        self._enqueue_event("on_state_changed", state)
+        return state
+
     def checkpoint(self):
         with self._lock:
+            self._checkpoint_locked()
+        self._flush_events()
+
+    def _record_locked(self, entry):
+        entry.setdefault("message_id", f"M{len(self.transcript) + 1}")
+        self.transcript.append(entry)
+        try:
             state = self._write_checkpoint()
-            self._emit("on_state_changed", state)
+        except Exception:
+            # Keep even a failed-to-save message visible and available to manual export.
+            self._enqueue_event("on_message", entry)
+            raise
+        self._enqueue_event("on_state_changed", state)
+        self._enqueue_event("on_message", entry)
 
     def _record(self, entry):
-        with self._lock:
-            entry.setdefault("message_id", f"M{len(self.transcript) + 1}")
-            self.transcript.append(entry)
-            try:
-                state = self._write_checkpoint()
-            except Exception:
-                # Keep even a failed-to-save message visible and available to manual export.
-                self._emit("on_message", entry)
-                raise
-            self._emit("on_state_changed", state)
-        self._emit("on_message", entry)
+        try:
+            with self._lock:
+                self._record_locked(entry)
+        finally:
+            self._flush_events()
 
     def submit_user_message(self, text, *, objection=False, question=False):
-        with self._lock:
-            if not self.accepting_messages or self._stop_event.is_set():
-                return False
-            self.user_instructions.append(text)
-            round_number = self.completed_rounds + 1
-            if self.session_status != "awaiting_plan":
-                round_number = min(round_number, self.rounds)
-            entry = {"speaker": "Sen", "round": round_number, "text": text,
-                     "message_id": f"M{len(self.transcript) + 1}"}
-            command = None
-            if not objection and not question and len(text.strip().splitlines()) == 1:
-                candidate = self._meta_record(text, from_visible=True)
-                if candidate and candidate[0] in ("iptal", "guncelle"):
-                    command = candidate
-            question = not objection and (question or (not command and text.rstrip().endswith("?")))
-            if command:
-                self._apply_meta({command[0]: [command[1]]}, "Sen", round_number, entry["message_id"])
-            if objection:
-                reference = f"U{len(self.user_objections) + 1}"
-                entry["user_objection_id"] = reference
-                self.user_objections.append({"id": reference, "text": text, "round": round_number,
-                                             "message_id": entry["message_id"], "replies": []})
-            elif question:
-                reference = f"Q{len(self.questions) + 1}"
-                entry["user_question_id"] = reference
-                self.questions.append({"id": reference, "from": "Sen", "to": "Kurul", "text": text,
-                                       "round": round_number, "status": "open", "answer": ""})
-            self.pending_user_msgs.put(entry)
-            self._record(entry)
-            return True
+        queued = False
+        try:
+            with self._lock:
+                if not self.accepting_messages or self._stop_event.is_set():
+                    return False
+                self.user_instructions.append(text)
+                round_number = self.completed_rounds + 1
+                if self.session_status != "awaiting_plan":
+                    round_number = min(round_number, self.rounds)
+                entry = {"speaker": "Sen", "round": round_number, "text": text,
+                         "message_id": f"M{len(self.transcript) + 1}"}
+                command = None
+                if not objection and not question and len(text.strip().splitlines()) == 1:
+                    candidate = self._meta_record(text, from_visible=True)
+                    if candidate and candidate[0] in ("iptal", "guncelle"):
+                        command = candidate
+                question = not objection and (question or (not command and text.rstrip().endswith("?")))
+                if command:
+                    self._apply_meta({command[0]: [command[1]]}, "Sen", round_number, entry["message_id"])
+                if objection:
+                    reference = f"U{len(self.user_objections) + 1}"
+                    entry["user_objection_id"] = reference
+                    self.user_objections.append({"id": reference, "text": text, "round": round_number,
+                                                 "message_id": entry["message_id"], "replies": []})
+                elif question:
+                    reference = f"Q{len(self.questions) + 1}"
+                    entry["user_question_id"] = reference
+                    self.questions.append({"id": reference, "from": "Sen", "to": "Kurul", "text": text,
+                                           "round": round_number, "status": "open", "answer": ""})
+                self.pending_user_msgs.put(entry)
+                queued = True
+                self._record_locked(entry)
+                return True
+        finally:
+            if queued:
+                self._flush_events()
 
     def _drain_user_messages(self, context):
         while True:
@@ -428,20 +475,26 @@ class DiscussionEngine:
                     self.completed_rounds = r
                     if not focused:
                         self.last_full_round = r
-                    self.checkpoint()
+                    self._checkpoint_locked()
+                self._flush_events()
                 if r < self.rounds:
                     self._pause_round(r, "paused")
                 elif self.require_plan_approval:
                     self._pause_round(r, "awaiting_plan")
+            review_required = False
             with self._lock:
                 self._check_stop()
                 self.accepting_messages = False
                 if not self.pending_user_msgs.empty():
                     self.session_status = "review_required"
-                    self._emit("on_status", "Son konuşmadan sonra müdahale geldi; nihai rapor oluşturulmadı.")
-                    return
-                self.session_status = "summarizing"
-                self.checkpoint()
+                    self._enqueue_event("on_status", "Son konuşmadan sonra müdahale geldi; nihai rapor oluşturulmadı.")
+                    review_required = True
+                else:
+                    self.session_status = "summarizing"
+                    self._checkpoint_locked()
+            self._flush_events()
+            if review_required:
+                return
             summary, prov, model = self.synthesize(self.summary_provider, self.summary_model)
             self._check_stop()
             source = f"{PROVIDER_LABELS.get(prov, prov)} · {model}"
@@ -477,28 +530,35 @@ class DiscussionEngine:
                         save_incomplete_report(self.session_path, self.project, self.transcript, state)
                 except Exception:
                     self.session_status = "save_failed"
-                    self._emit("on_error", "Kayıt diske yazılamadı. Uygulamayı kapatmadan konuşmayı dışa aktarın.")
+                    self._enqueue_event("on_error", "Kayıt diske yazılamadı. Uygulamayı kapatmadan konuşmayı dışa aktarın.")
                 if state is not None:
-                    self._emit("on_state_changed", state)
+                    self._enqueue_event("on_state_changed", state)
                 self.is_running = False
                 self._active_operation = None
-            self._emit("on_session_ended", self.session_status)
+                self._enqueue_event("on_session_ended", self.session_status)
+            self._flush_events()
 
     def _pause_round(self, round_number, status):
         self._check_stop()
-        self.is_paused = True
-        self.session_status = status
-        self.checkpoint()
-        if not self._emit("on_round_paused", round_number) and self.is_paused:
-            self.stop()
-            last = self.callback_errors[-1] if self.callback_errors else {"error_type": "RuntimeError"}
-            raise CallbackError("on_round_paused", last["error_type"])
-        while self.is_paused:
+        with self._lock:
+            self.is_paused = True
+            self.session_status = status
+            self._pause_callback_error = None
+            self._checkpoint_locked()
+            self._enqueue_event("on_round_paused", round_number)
+        self._flush_events()
+        while self.is_paused and not self._pause_callback_error:
             self._check_stop()
             self._stop_event.wait(0.05)
+        if self._pause_callback_error:
+            err, self._pause_callback_error = self._pause_callback_error, None
+            self.stop()
+            raise CallbackError("on_round_paused", err)
         self._check_stop()
-        self.session_status = "running"
-        self.checkpoint()
+        with self._lock:
+            self.session_status = "running"
+            self._checkpoint_locked()
+        self._flush_events()
 
     def _round_extension(self, number):
         return next((item for item in reversed(self.round_extensions) if item["round"] == number), None)
@@ -535,7 +595,8 @@ class DiscussionEngine:
                                                     "reason": str(exc), "recovered_by": None,
                                                     "response_detail": exc.response_detail,
                                                     "handoff_target": handoff["model"] if handoff else None})
-                        self.checkpoint()
+                        self._checkpoint_locked()
+                    self._flush_events()
                     if not self._retrying_round:
                         context.append(f"{speaker}: Bu turdaki yanıt henüz alınamadı."
                                        + (" Önceki görüşü ortak kayıttadır." if pinned else ""))
@@ -560,34 +621,40 @@ class DiscussionEngine:
         speaker = persona["name"]
         provider = persona["provider"]
         requested_model = persona.get("model") or DEFAULT_MODELS[provider]
-        with self._lock:
-            message_id = f"M{len(self.transcript) + 1}"
-            route = self._last_response_info
-            transfer = None
-            if handoff:
-                previous = self.role_models[speaker]
-                replacement = {"provider": route["provider"], "route_model": handoff["model"], "actual_model": route["model"]}
-                transfer = {"round": round_number, "speaker": speaker, "from": dict(previous), "to": replacement,
-                            "message_id": message_id}
-                self.model_handoffs.append(transfer)
-                self.role_models[speaker] = replacement
-                provider, requested_model = handoff["provider"], handoff["model"]
-            if not meta:
-                self.meta_warnings.append(f"Tur {round_number}, {speaker}: META yok veya okunamadı; görüş takibi eksik olabilir.")
-            opinion_count = len(self.opinions)
-            self._apply_meta(meta, speaker, round_number, message_id)
-            if meta and len(self.opinions) == opinion_count:
-                self.meta_warnings.append(f"Tur {round_number}, {speaker}: geçerli GÖRÜŞ kaydı yok; görüş takibi eksik.")
-            self._apply_user_objection_replies(meta, speaker, round_number, message_id)
-            for failure in self.round_failures:
-                if failure["round"] == round_number and failure["speaker"] == speaker and not failure["recovered_by"]:
-                    failure["recovered_by"] = message_id
-            self._record({"speaker": speaker, "round": round_number, "text": clean_text, "message_id": message_id,
-                          "provider": route.get("provider", provider),
-                          "model": route.get("model", self._actual_model(provider, requested_model)),
-                          "requested_provider": provider, "requested_model": requested_model,
-                          "fallback_used": route.get("fallback_used", False), "route_attempts": route.get("attempts", []),
-                          **({"model_handoff": transfer} if transfer else {})})
+        recorded = False
+        try:
+            with self._lock:
+                message_id = f"M{len(self.transcript) + 1}"
+                route = self._last_response_info
+                transfer = None
+                if handoff:
+                    previous = self.role_models[speaker]
+                    replacement = {"provider": route["provider"], "route_model": handoff["model"], "actual_model": route["model"]}
+                    transfer = {"round": round_number, "speaker": speaker, "from": dict(previous), "to": replacement,
+                                "message_id": message_id}
+                    self.model_handoffs.append(transfer)
+                    self.role_models[speaker] = replacement
+                    provider, requested_model = handoff["provider"], handoff["model"]
+                if not meta:
+                    self.meta_warnings.append(f"Tur {round_number}, {speaker}: META yok veya okunamadı; görüş takibi eksik olabilir.")
+                opinion_count = len(self.opinions)
+                self._apply_meta(meta, speaker, round_number, message_id)
+                if meta and len(self.opinions) == opinion_count:
+                    self.meta_warnings.append(f"Tur {round_number}, {speaker}: geçerli GÖRÜŞ kaydı yok; görüş takibi eksik.")
+                self._apply_user_objection_replies(meta, speaker, round_number, message_id)
+                for failure in self.round_failures:
+                    if failure["round"] == round_number and failure["speaker"] == speaker and not failure["recovered_by"]:
+                        failure["recovered_by"] = message_id
+                recorded = True
+                self._record_locked({"speaker": speaker, "round": round_number, "text": clean_text, "message_id": message_id,
+                                     "provider": route.get("provider", provider),
+                                     "model": route.get("model", self._actual_model(provider, requested_model)),
+                                     "requested_provider": provider, "requested_model": requested_model,
+                                     "fallback_used": route.get("fallback_used", False), "route_attempts": route.get("attempts", []),
+                                     **({"model_handoff": transfer} if transfer else {})})
+        finally:
+            if recorded:
+                self._flush_events()
         takeover = f" [Model devri: {transfer['from']['actual_model']} → {transfer['to']['actual_model']}]" if transfer else ""
         context.append(f"[{message_id}] {speaker} ({persona['role']}){takeover}: {clean_text}")
         self._check_stop()
@@ -696,8 +763,9 @@ class DiscussionEngine:
                 try:
                     save_summary_md(self.session_path, self.project, self.transcript, summary, source, state=state)
                 except OSError:
-                    self._emit("on_status", "Plan oturum kaydına yazıldı. Markdown dosyası oluşturulamadı.")
-            self._emit("on_state_changed", state)
+                    self._enqueue_event("on_status", "Plan oturum kaydına yazıldı. Markdown dosyası oluşturulamadı.")
+            self._enqueue_event("on_state_changed", state)
+        self._flush_events()
 
     def generate_summary_only(self, provider=None, model=None):
         with self._lock:
@@ -1153,9 +1221,9 @@ class DiscussionEngine:
                  "layer": self.routing_config["mode"], **self._request_context, **self._active_route, **details}
         with self._lock:
             self.routing_events.append(event)
-            state = self._write_checkpoint()
-            self._emit("on_state_changed", state)
-        self._emit("on_routing_event", dict(event))
+            self._checkpoint_locked()
+            self._enqueue_event("on_routing_event", dict(event))
+        self._flush_events()
         return event
 
     def _routing_wait(self, seconds, reason="Bekleme"):

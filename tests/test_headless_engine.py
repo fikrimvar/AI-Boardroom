@@ -662,6 +662,165 @@ class HeadlessEngineAndWorkerTests(unittest.TestCase):
             self.assertEqual(delivered, [[], ["M1"]])
             self.assertEqual(engine.snapshot()["pending_user_message_ids"], ["M1"])
 
+    def test_state_callback_waiting_on_controller_export_and_stop_does_not_deadlock(self):
+        import threading
+        from ai_boardroom.orchestrator import DiscussionCallbacks, DiscussionEngine
+        from ai_boardroom.routing import RequestPacer
+
+        with tempfile.TemporaryDirectory(prefix="boardroom-n1-") as tmp:
+            session_dir = Path(tmp)
+            callback_started = threading.Event()
+            export_done = threading.Event()
+            exported = []
+            calls = []
+
+            def runner(**req):
+                calls.append(req["model"])
+                return {"text": "Yanıt.\n---META---\nGÖRÜŞ: Test | Tamam | Gerekçe",
+                        "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+
+            def on_state(state):
+                if not callback_started.is_set():
+                    callback_started.set()
+                    # Wait for the controller thread to finish export_snapshot() + stop().
+                    export_done.wait(2.0)
+
+            clock = [1000.0]
+            engine = DiscussionEngine(
+                "N1 kilit döngüsü testi",
+                [{"name": "Mimar", "role": "Test", "provider": "openai", "model": "fake-a"}],
+                1, {"openai": "fake-key"},
+                summary_provider="openai", summary_model="fake-a",
+                session_path=session_dir,
+                routing_config={"mode": "paid", "paid_enabled": True, "automatic_fallback": False,
+                                "max_retries": 0, "paid_interval_seconds": 0, "backoff_seconds": 0},
+                pacer=RequestPacer(clock=lambda: clock[0]),
+                request_runner=runner,
+                callbacks=DiscussionCallbacks(on_state_changed=on_state),
+            )
+
+            def controller():
+                self.assertTrue(callback_started.wait(5))
+                snap = engine.export_snapshot()
+                exported.append(snap)
+                engine.stop()
+                export_done.set()
+
+            t_engine = threading.Thread(target=engine.run)
+            t_ctrl = threading.Thread(target=controller)
+            t_engine.start()
+            t_ctrl.start()
+            self.assertTrue(export_done.wait(1.0), "Controller blocked on export_snapshot() while callback ran (deadlock)")
+            t_ctrl.join(3)
+            t_engine.join(3)
+            self.assertFalse(t_ctrl.is_alive())
+            self.assertFalse(t_engine.is_alive())
+            self.assertEqual(len(exported), 1)
+            self.assertEqual(exported[0]["project"], "N1 kilit döngüsü testi")
+            self.assertEqual(engine.session_status, "stopped")
+            self.assertFalse(engine.is_running)
+            self.assertEqual(calls, [])
+
+    def test_reentrant_submit_user_message_from_state_callback_preserves_order(self):
+        import threading
+        from ai_boardroom.orchestrator import DiscussionCallbacks, DiscussionEngine
+        from ai_boardroom.routing import RequestPacer
+
+        with tempfile.TemporaryDirectory(prefix="boardroom-y2-reentrant-") as tmp:
+            session_dir = Path(tmp)
+            paused_deliveries = []
+            submitted = []
+            calls = []
+            paused_done = threading.Event()
+
+            def runner(**req):
+                calls.append(req["model"])
+                return {"text": "Tur 1 görüşü.\n---META---\nGÖRÜŞ: Test | Tamam | Gerekçe",
+                        "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+
+            def on_state(state):
+                if state.get("status") == "paused":
+                    if not submitted:
+                        submitted.append(True)
+                        ok = engine.submit_user_message("Kullanıcı sorusu?", question=True)
+                        submitted[0] = ok
+                    # Publish at the end of the callback handler (mirrors observer commit order).
+                    paused_deliveries.append(list(state.get("pending_user_message_ids", [])))
+                    if len(paused_deliveries) >= 2:
+                        paused_done.set()
+
+            clock = [1000.0]
+            engine = DiscussionEngine(
+                "Y2 reentrant sıralama testi",
+                [{"name": "Mimar", "role": "Test", "provider": "openai", "model": "fake-a"}],
+                2, {"openai": "fake-key"},
+                summary_provider="openai", summary_model="fake-a",
+                session_path=session_dir,
+                routing_config={"mode": "paid", "paid_enabled": True, "automatic_fallback": False,
+                                "max_retries": 0, "paid_interval_seconds": 0, "backoff_seconds": 0},
+                pacer=RequestPacer(clock=lambda: clock[0]),
+                request_runner=runner,
+                callbacks=DiscussionCallbacks(on_state_changed=on_state),
+            )
+
+            thread = threading.Thread(target=engine.run)
+            thread.start()
+            try:
+                self.assertTrue(paused_done.wait(5), f"Expected 2 paused state deliveries, got {paused_deliveries}")
+                self.assertEqual(submitted, [True])
+                self.assertEqual(paused_deliveries, [[], ["M2"]])
+                self.assertEqual(engine.snapshot()["pending_user_message_ids"], ["M2"])
+                saved = json.loads((session_dir / "transcript.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved["pending_user_message_ids"], ["M2"])
+                self.assertEqual(engine.session_status, "paused")
+                self.assertEqual(engine.callback_errors, [])
+                self.assertEqual(len(calls), 1)
+            finally:
+                engine.stop()
+                thread.join(5)
+            self.assertFalse(thread.is_alive())
+
+    def test_concurrent_event_producer_does_not_block_on_slow_callback(self):
+        import threading
+        from ai_boardroom.orchestrator import DiscussionCallbacks, DiscussionEngine
+
+        with tempfile.TemporaryDirectory(prefix="boardroom-nonblock-") as tmp:
+            session_dir = Path(tmp)
+            callback_entered = threading.Event()
+            release_callback = threading.Event()
+            delivered = []
+
+            def on_state(state):
+                if not callback_entered.is_set():
+                    callback_entered.set()
+                    release_callback.wait(5)
+                delivered.append(list(state.get("pending_user_message_ids", [])))
+
+            engine = DiscussionEngine(
+                "Y2 bloklamayan üretici testi",
+                [{"name": "Mimar", "role": "Test", "provider": "openai", "model": "fake-a"}],
+                1, {"openai": "fake-key"},
+                summary_provider="openai", summary_model="fake-a",
+                session_path=session_dir,
+                callbacks=DiscussionCallbacks(on_state_changed=on_state),
+            )
+
+            t1 = threading.Thread(target=lambda: engine._route_event("wait", seconds=1, reason="Test"))
+            t1.start()
+            self.assertTrue(callback_entered.wait(5))
+
+            producer_finished = threading.Event()
+            t2 = threading.Thread(target=lambda: (engine.submit_user_message("Hızlı soru?", question=True), producer_finished.set()))
+            t2.start()
+            # Producer MUST return promptly without waiting for the slow callback in t1!
+            returned_while_callback_blocked = producer_finished.wait(1.0)
+            release_callback.set()
+            t2.join(5)
+            t1.join(5)
+            self.assertTrue(returned_while_callback_blocked, "submit_user_message blocked waiting for ongoing callback")
+            self.assertEqual(delivered, [[], ["M1"]])
+            self.assertEqual(engine.snapshot()["pending_user_message_ids"], ["M1"])
+
 
 if __name__ == "__main__":
     unittest.main()
