@@ -45,11 +45,12 @@ def session_status_label(status):
     return SESSION_STATUS_LABELS.get(status, "Durum bilinmiyor")
 
 
-def new_session_dir(project_text):
+def new_session_dir(project_text, sessions_dir=None):
     safe_title = "".join(c if c.isalnum() else "_" for c in project_text[:30]).strip("_")
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     dir_name = f"{timestamp}_{safe_title}_{uuid4().hex[:8]}"
-    session_path = SESSIONS_DIR / dir_name
+    root = SESSIONS_DIR if sessions_dir is None else sessions_dir
+    session_path = root / dir_name
     session_path.mkdir(parents=True, exist_ok=True)
     return session_path
 

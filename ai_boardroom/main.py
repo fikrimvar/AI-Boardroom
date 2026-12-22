@@ -1,8 +1,5 @@
 import sys
-import queue
 import os
-import shutil
-import json
 import html
 from copy import deepcopy
 from pathlib import Path
@@ -24,9 +21,13 @@ from .config import (load_config, save_config, SESSIONS_DIR, OPENROUTER_MODELS, 
                      PAID_PLAN_MODELS, PAID_PLAN_MODERATOR, PAID_PLAN_PARTICIPANTS)
 from .plan_options import CODE_POLICIES, OUTPUT_LIMITS, PLAN_DETAILS, PROJECT_SCALES, normalize_plan_options
 from .ui.workers import DiscussionWorker, SummaryWorker
-from .session_log import (new_session_dir, build_summary_report, build_tracking_html, load_session_report,
-                          build_api_html, read_session_state, session_status_label, extract_application_task,
+from .session_log import (build_summary_report, build_tracking_html, load_session_report,
+                          build_api_html, extract_application_task,
                           load_history_views, extract_plan_review)
+from .session_service import (available_handoff_options, create_discussion_engine, delete_sessions,
+                              find_recoverable_session, list_sessions, output_retry_increases,
+                              prepare_resumed_engine, render_session_export, validate_participants,
+                              validate_project, validate_session_routes, validate_summary_retry)
 from .readable_report import (build_readable_html, build_readable_markdown,
                               load_session_state, write_readable_html)
 from .routing import DEFAULT_ROUTING
@@ -1303,41 +1304,28 @@ class MainWindow(QMainWindow):
         self.history_views = None
         self.show_history_view()
         self.resume_history_btn.setEnabled(False)
-        if not SESSIONS_DIR.exists():
+        sessions = list_sessions(SESSIONS_DIR)
+        if not sessions and not SESSIONS_DIR.exists():
             self.recovery_banner.hide()
             return
-        candidates = []
-        resumed_sources = set()
-        dirs = sorted([d for d in SESSIONS_DIR.iterdir() if d.is_dir()], reverse=True)
-        for d in dirs:
-            if not (d.joinpath("transcript.json").is_file() or d.joinpath("ozet.md").is_file()):
-                continue
-            try:
-                state = read_session_state(d)
-            except (OSError, ValueError):
-                state = {}
-            date = str(state.get("timestamp") or "")[:16].replace("T", " ")
-            topic = " ".join(str(state.get("project") or d.name).split())
-            heading = " · ".join(part for part in (session_status_label(state.get("status", "legacy")), date) if part)
-            item = QListWidgetItem(f"{heading}\n{topic[:78]}{'…' if len(topic) > 78 else ''}")
+        for entry in sessions:
+            topic = entry["topic"]
+            item = QListWidgetItem(f"{entry['heading']}\n{topic[:78]}{'…' if len(topic) > 78 else ''}")
             item.setToolTip(topic)
-            item.setData(Qt.ItemDataRole.UserRole, d.name)
+            item.setData(Qt.ItemDataRole.UserRole, entry["name"])
             self.history_list.addItem(item)
-            if offer_recovery:
-                source = state.get("resumed_from")
-                if isinstance(source, str) and source:
-                    resumed_sources.add(source)
-                if DiscussionWorker.can_resume_round(state):
-                    candidates.append((str(state.get("timestamp") or d.name), d.name, topic, state))
-        latest = max((item for item in candidates if item[1] not in resumed_sources), default=None, key=lambda item: item[:2])
-        if latest:
-            _, self.startup_resume_source, topic, state = latest
-            display_topic = topic[:96].rstrip() + ("…" if len(topic) > 96 else "")
-            self.recovery_label.setText(f"Yarım kalan oturum · {state['completed_rounds']}/{state['rounds']} tur tamamlandı\n{display_topic}")
-            self.recovery_banner.show()
-        elif offer_recovery:
-            self.startup_resume_source = None
-            self.recovery_banner.hide()
+        if offer_recovery:
+            latest = find_recoverable_session(sessions)
+            if latest:
+                self.startup_resume_source = latest["name"]
+                topic = latest["topic"]
+                state = latest["state"]
+                display_topic = topic[:96].rstrip() + ("…" if len(topic) > 96 else "")
+                self.recovery_label.setText(f"Yarım kalan oturum · {state['completed_rounds']}/{state['rounds']} tur tamamlandı\n{display_topic}")
+                self.recovery_banner.show()
+            else:
+                self.startup_resume_source = None
+                self.recovery_banner.hide()
 
     def dismiss_startup_recovery(self):
         self.recovery_banner.hide()
@@ -1461,32 +1449,22 @@ class MainWindow(QMainWindow):
         if current:
             self.resume_saved_session(current.data(Qt.ItemDataRole.UserRole))
 
+    def _show_validation_issue(self, issue):
+        QMessageBox.warning(self, issue.title, issue.message)
+        if issue.open_settings:
+            self.open_details_tab(self.settings_tab)
+
     def resume_saved_session(self, source):
         if not source or self._busy():
             return
         try:
-            state = read_session_state(SESSIONS_DIR / source)
-            if not DiscussionWorker.can_resume_round(state):
-                raise ValueError("Eksik tur bulunamadı")
             self.collect_settings()
-            if state["usage_mode"] != self.cfg["routing"]["mode"]:
-                QMessageBox.warning(self, "Kullanım katmanı", "Devam etmek için bu kayıtta kullanılan API katmanını seçin.")
-                self.open_details_tab(self.settings_tab)
+            engine, options, issue = prepare_resumed_engine(source, self.cfg, sessions_dir=SESSIONS_DIR,
+                                                            require_plan_approval=True)
+            if issue is not None:
+                self._show_validation_issue(issue)
                 return
-            personas = state["participants"]
-            summary = {"provider": state.get("summary_provider", self.cfg["summary_provider"]),
-                       "model": state.get("summary_model", self.cfg["summary_model"])}
-            pinned_routes = [{"provider": entry["provider"], "model": entry["route_model"]}
-                             for entry in state.get("role_models", {}).values()]
-            if not self.check_session_routes([*personas, *pinned_routes, summary]):
-                return
-            options = normalize_plan_options(state.get("discussion_options"))
-            worker = DiscussionWorker(state["project"], personas, state["rounds"], active_api_keys(self.cfg),
-                                      queue.Queue(), summary_provider=summary["provider"], summary_model=summary["model"],
-                                      routing_config=self.cfg["routing"], discussion_options=options,
-                                      require_plan_approval=True)
-            worker.restore_round(state, source)
-            worker.session_path = new_session_dir(worker.project)
+            worker = DiscussionWorker(engine=engine)
         except (OSError, ValueError, TypeError, KeyError):
             QMessageBox.warning(self, "Oturum kaydı", "Yarım oturum geçerli bir çalışma kaydı olarak açılamadı.")
             return
@@ -1509,14 +1487,7 @@ class MainWindow(QMainWindow):
             QMessageBox.StandardButton.No
         )
         if reply == QMessageBox.StandardButton.Yes:
-            for item in selected_items:
-                session_name = item.data(Qt.ItemDataRole.UserRole)
-                session_path = SESSIONS_DIR / session_name
-                try:
-                    if session_path.exists() and session_path.is_dir():
-                        shutil.rmtree(session_path)
-                except Exception:
-                    pass
+            delete_sessions(SESSIONS_DIR, [item.data(Qt.ItemDataRole.UserRole) for item in selected_items])
             self.load_history_list()
             self.history_view.clear()
 
@@ -1713,15 +1684,8 @@ class MainWindow(QMainWindow):
         if not file_path:
             return
         try:
-            exported = self.worker.export_snapshot()
-            state = exported["state"]
-            if file_path.lower().endswith(".json"):
-                content = json.dumps({"project": exported["project"],
-                                      "transcript": exported["transcript"], **state}, ensure_ascii=False, indent=2)
-            else:
-                content = build_summary_report(exported["project"], exported["transcript"],
-                    exported["summary_text"] or "Nihai rapor oluşturulmadı.",
-                    exported["summary_source"] or "—", session_status=exported["session_status"], state=state)
+            fmt = "json" if file_path.lower().endswith(".json") else "md"
+            content = render_session_export(self.worker, fmt=fmt)
             with open(file_path, "w", encoding="utf-8") as stream:
                 stream.write(content)
         except Exception:
@@ -1745,46 +1709,25 @@ class MainWindow(QMainWindow):
         if self._busy():
             return
         project = self.project_input.toPlainText().strip()
-        if not project:
-            QMessageBox.warning(self, "Eksik bilgi", "Konu veya proje açıklaması giriniz.")
+        if issue := validate_project(project):
+            self._show_validation_issue(issue)
             self.project_input.setFocus()
             return
         personas = [row.to_dict() for row in self.persona_rows]
-        names = [p["name"].casefold() for p in personas]
-        if not personas or len(names) != len(set(names)) or "sen" in names:
-            QMessageBox.warning(self, "Katılımcılar", "Katılımcı isimleri benzersiz olmalı; Sen adı ayrılmıştır.")
+        if issue := validate_participants(personas):
+            self._show_validation_issue(issue)
             return
         self.collect_settings()
         summary = {"provider": self.cfg["summary_provider"], "model": self.cfg["summary_model"]}
         if not self.check_session_routes([*personas, summary]) or not self.on_save_settings(show_message=False):
             return
-        worker = DiscussionWorker(project, personas, self.rounds_spin.value(), active_api_keys(self.cfg), queue.Queue(),
-                                  summary_provider=summary["provider"], summary_model=summary["model"],
-                                  session_path=new_session_dir(project), routing_config=self.cfg["routing"],
-                                  discussion_options=self.cfg["discussion_options"], require_plan_approval=True)
-        self.launch_discussion(worker)
+        engine = create_discussion_engine(project, personas, self.rounds_spin.value(), self.cfg,
+                                          sessions_dir=SESSIONS_DIR, require_plan_approval=True)
+        self.launch_discussion(DiscussionWorker(engine=engine))
 
     def check_session_routes(self, routes):
-        route = self.cfg["routing"]
-        providers = {item["provider"] for item in routes}
-        if route["mode"] == "paid" and not route["paid_enabled"]:
-            QMessageBox.warning(self, "Ücretli katman kapalı", "API Ayarları'nda ücretli çağrı iznini etkinleştirin.")
-            self.open_details_tab(self.settings_tab)
-            return False
-        if route["mode"] == "free" and providers != {"openrouter"}:
-            QMessageBox.warning(self, "Ücretsiz katman", "Ücretsiz modda yalnızca doğrulanmış OpenRouter modelleri kullanılır. Ayarlardaki ücretsiz şablon düğmesiyle sağlayıcıları değiştirebilir veya Model Seç'i kullanabilirsiniz. Eski ayarlar kendiliğinden değiştirilmez.")
-            self.open_details_tab(self.settings_tab)
-            return False
-        keys = active_api_keys(self.cfg)
-        if self.paid_plan_only:
-            chosen_models = {item["model"] for item in routes}
-            if providers != {"openrouter"} or not chosen_models <= PAID_PLAN_MODELS:
-                QMessageBox.warning(self, "Model seçimi", "Başkan ve katılımcı modellerini Ayarlar'daki seçim düğmelerinden seçin.")
-                self.open_details_tab(self.settings_tab)
-                return False
-        if any(not keys.get(provider) for provider in providers):
-            QMessageBox.warning(self, "API anahtarı", "Seçili katmanda kullanılan sağlayıcıların anahtarlarını girin.")
-            self.open_details_tab(self.settings_tab)
+        if issue := validate_session_routes(self.cfg, routes):
+            self._show_validation_issue(issue)
             return False
         return True
 
@@ -1893,27 +1836,19 @@ class MainWindow(QMainWindow):
         if not worker or not self.paid_plan_only:
             return
         limit = self.output_limit_combo.currentData()
-        missing = worker.missing_round_roles()
-        if missing and self.continue_btn.isEnabled():
-            increases = []
-            for persona in worker.personas:
-                name = persona["name"]
-                if name not in missing:
-                    continue
-                route = worker.role_models.get(name) or persona
-                model = route.get("route_model") or route["model"]
-                growth = worker.retry_output_increase(route["provider"], model,
-                                                      f"Tur {worker.completed_rounds + 1} / {name}", limit)
-                if growth:
-                    before, after = growth
-                    increases.append(f"{name} · {before:,} → {after:,} token".replace(",", "."))
+        provider = self.summary_provider_combo.currentData()
+        model = self.summary_model_input.text().strip()
+        role_increases, growth = output_retry_increases(
+            worker, limit, provider, model,
+            include_missing=self.continue_btn.isEnabled(),
+            include_summary=self.retry_summary_btn.isEnabled(),
+        )
+        if self.continue_btn.isEnabled() and worker.missing_round_roles():
+            increases = [f"{name} · {before:,} → {after:,} token".replace(",", ".") for name, before, after in role_increases]
             self.continue_btn.setText("Tavanı Artır ve Dene" if increases else "Eksik Yanıtları Dene")
             if increases:
                 self.continue_btn.setToolTip("Yalnızca eksik roller çağrılır.\n" + "\n".join(increases))
                 self.status_label.setText("Yanıt token sınırında kesildi. " + " · ".join(increases))
-        provider = self.summary_provider_combo.currentData()
-        model = self.summary_model_input.text().strip()
-        growth = worker.retry_output_increase(provider, model, "summary", limit) if self.retry_summary_btn.isEnabled() else None
         self.retry_summary_btn.setText("Tavanı Artır ve Planı Dene" if growth else "Planı Yeniden Oluştur")
         self.retry_summary_btn.setToolTip(
             f"Plan tavanı {growth[0]:,} → {growth[1]:,} token olur.".replace(",", ".") if growth else
@@ -1921,21 +1856,7 @@ class MainWindow(QMainWindow):
         )
 
     def available_model_handoffs(self):
-        worker = self.worker
-        targets = worker.handoff_targets() if worker else []
-        if not targets:
-            return {}
-        entries = self.model_library.entries()
-        if worker.routing_config["mode"] == "paid":
-            routes = [*worker.personas, *worker.routing_config.get("paid_fallbacks", []),
-                      {"provider": worker.summary_provider, "model": worker.summary_model}]
-            known = {(entry["provider"], entry["id"]) for entry in entries}
-            for route in routes:
-                provider, model = route.get("provider"), route.get("model")
-                if provider in PROVIDER_OPTIONS and provider != "openrouter" and model and (provider, model) not in known:
-                    entries.append({"provider": provider, "id": model, "name": model, "tier": "unverified"})
-                    known.add((provider, model))
-        return {speaker: options for speaker in targets if (options := worker.handoff_options(speaker, entries))}
+        return available_handoff_options(self.worker, self.model_library.entries(), PROVIDER_OPTIONS)
 
     def on_model_handoff(self):
         worker = self.worker
@@ -2168,15 +2089,9 @@ class MainWindow(QMainWindow):
     def on_retry_summary(self):
         if self._busy() or not self.worker:
             return
-        if self.worker.completed_rounds != self.worker.rounds or self.worker.session_status not in ("completed", "summary_failed"):
-            QMessageBox.warning(self, "Eksik oturum", "Nihai rapor için tüm turlar tamamlanmış olmalı.")
-            return
         self.collect_settings()
-        if self.cfg["routing"]["mode"] != self.worker.routing_config["mode"]:
-            QMessageBox.warning(self, "Katman değişti", "Bu oturumun özeti aynı kullanım katmanında üretilmelidir. Katman değişikliği için yeni oturum açın.")
-            return
-        if self.cfg["routing"]["mode"] == "paid" and not self.cfg["routing"]["paid_enabled"]:
-            QMessageBox.warning(self, "Ücretli katman", "Ücretli çağrı izni kapalı.")
+        if issue := validate_summary_retry(self.worker, self.cfg):
+            self._show_validation_issue(issue)
             return
         self.worker.prepare_summary_retry(active_api_keys(self.cfg), self.cfg["routing"],
                                           output_limit=self.output_limit_combo.currentData())
