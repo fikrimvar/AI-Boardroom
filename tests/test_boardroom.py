@@ -564,7 +564,7 @@ class BoardroomTests(unittest.TestCase):
             self.worker.generate_summary_only()
 
     def test_ui_retry_uses_thread_start_not_network_call(self):
-        tree = ast.parse((Path(__file__).resolve().parents[1] / "ai_boardroom" / "main.py").read_text(encoding="utf-8"))
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "ai_boardroom" / "ui" / "main_window.py").read_text(encoding="utf-8"))
         method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "on_retry_summary")
         calls = [n.func.attr for n in ast.walk(method) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)]
         self.assertIn("start", calls)

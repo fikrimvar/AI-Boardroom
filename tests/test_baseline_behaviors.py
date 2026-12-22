@@ -11,8 +11,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
-from ai_boardroom import account, config, main as ui, model_catalog, orchestrator, routing, session_log
-from ai_boardroom.ui import account_ui, model_ui
+from ai_boardroom import account, config, model_catalog, orchestrator, routing, session_log
+from ai_boardroom.ui import account_ui, main_window as ui, model_ui
 from ai_boardroom.ui.workers import DiscussionWorker
 
 

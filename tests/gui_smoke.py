@@ -15,7 +15,7 @@ from PyQt6.QtGui import QColor, QFontDatabase, QFont, QPalette
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QCheckBox, QDialogButtonBox, QLineEdit, QMessageBox, QPushButton
 from ai_boardroom import config
-from ai_boardroom import main as ui
+from ai_boardroom.ui import main_window as ui
 from ai_boardroom import orchestrator
 from ai_boardroom import routing
 from ai_boardroom.ui import model_ui

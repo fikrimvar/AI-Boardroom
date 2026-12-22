@@ -95,7 +95,7 @@ def prepare_offline(ui, orchestrator, session_log, config, cfg, sessions, simula
 
 def main():
     from ai_boardroom import config
-    from ai_boardroom import main as ui
+    from ai_boardroom.ui import main_window as ui
     from ai_boardroom import orchestrator
     from ai_boardroom import session_log
     from PyQt6.QtWidgets import QApplication
@@ -109,7 +109,7 @@ def main():
         app = QApplication(sys.argv)
         window = ui.MainWindow()
         window.setWindowTitle("AI-Boardroom — ÇEVRİMDIŞI DEMO / SAHTE API / GEÇİCİ KAYITLAR")
-        window.project_input.setPlainText("ÇEVRİMDIŞI DEMO: Tek kullanıcılı yerel not uygulamasının depolaması")
+        window.boardroom_panel.project_input.setPlainText("ÇEVRİMDIŞI DEMO: Tek kullanıcılı yerel not uygulamasının depolaması")
         window.show()
         return app.exec()
 
