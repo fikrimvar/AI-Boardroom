@@ -140,6 +140,67 @@ class SessionServiceTests(unittest.TestCase):
         options = available_handoff_options(engine, [], ("openai", "anthropic", "gemini", "groq", "openrouter"))
         self.assertEqual({item["id"] for item in options["Mimar"]}, {"claude-alt", "gpt-chair"})
 
+    def test_linked_session_directory_cannot_delete_sibling_session(self):
+        import os
+        from unittest.mock import patch
+
+        actual = self.sessions / "actual"
+        actual.mkdir()
+        save_transcript_json(actual, "Asıl oturum", [], status="completed", rounds=1, completed_rounds=1)
+        alias = self.sessions / "alias"
+
+        try:
+            if sys.platform == "win32":
+                import _winapi
+                _winapi.CreateJunction(str(actual), str(alias))
+                self.addCleanup(lambda: os.rmdir(alias) if alias.exists() else None)
+            else:
+                os.symlink(actual, alias, target_is_directory=True)
+                self.addCleanup(lambda: alias.unlink() if alias.is_symlink() else None)
+        except OSError as exc:
+            self.skipTest(f"OS/sandbox does not permit creating directory links here: {exc}")
+
+        listed_names = [item["name"] for item in list_sessions(self.sessions)]
+        self.assertEqual(listed_names, ["actual"])
+
+        rmtree_targets = []
+        with patch("ai_boardroom.session_service.shutil.rmtree", side_effect=lambda p: rmtree_targets.append(Path(p))):
+            deleted = delete_sessions(self.sessions, ["alias"])
+        self.assertEqual(deleted, [])
+        self.assertEqual(rmtree_targets, [])
+        self.assertTrue((actual / "transcript.json").is_file())
+
+        # Direct selection of the real session directory still deletes normally.
+        deleted_real = delete_sessions(self.sessions, ["actual"])
+        self.assertEqual(deleted_real, ["actual"])
+        self.assertFalse(actual.exists())
+
+    def test_delete_sessions_rejects_reparse_and_resolved_alias_targets(self):
+        from unittest.mock import patch
+
+        actual = self.sessions / "actual"
+        actual.mkdir()
+        save_transcript_json(actual, "Asıl oturum", [], status="completed", rounds=1, completed_rounds=1)
+        alias = self.sessions / "alias"
+        alias.mkdir()
+        save_transcript_json(alias, "Bağlantı taklidi", [], status="completed", rounds=1, completed_rounds=1)
+
+        original_resolve = Path.resolve
+
+        def fake_resolve(path_obj, *args, **kwargs):
+            if path_obj.name == "alias" and path_obj.parent == self.sessions.resolve():
+                return original_resolve(actual)
+            return original_resolve(path_obj, *args, **kwargs)
+
+        rmtree_targets = []
+        with patch.object(Path, "resolve", fake_resolve), patch(
+            "ai_boardroom.session_service.shutil.rmtree", side_effect=lambda p: rmtree_targets.append(Path(p))
+        ):
+            deleted = delete_sessions(self.sessions, ["alias", "actual/../actual", "sub/actual"])
+        self.assertEqual(deleted, [])
+        self.assertEqual(rmtree_targets, [])
+        self.assertTrue((actual / "transcript.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

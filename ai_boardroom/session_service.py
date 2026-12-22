@@ -1,9 +1,11 @@
 """Qt-independent session lifecycle, validation, recovery, handoff, and export services."""
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 import queue
 import shutil
+import stat
 
 from .config import PAID_PLAN_MODELS, active_api_keys
 from .orchestrator import DiscussionEngine
@@ -154,12 +156,36 @@ def prepare_resumed_engine(source, cfg, *, sessions_dir, require_plan_approval=T
     return engine, options, None
 
 
+def _is_safe_session_name(name):
+    return (
+        isinstance(name, str)
+        and bool(name)
+        and name not in (".", "..")
+        and "/" not in name
+        and "\\" not in name
+        and Path(name).name == name
+    )
+
+
+def _is_link_or_reparse(path):
+    if path.is_symlink():
+        return True
+    if hasattr(os.path, "isjunction") and os.path.isjunction(path):
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return True
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return bool(reparse_flag and (getattr(st, "st_file_attributes", 0) & reparse_flag))
+
+
 def list_sessions(sessions_dir):
     root = Path(sessions_dir)
     if not root.exists():
         return []
     entries = []
-    dirs = sorted((d for d in root.iterdir() if d.is_dir()), reverse=True)
+    dirs = sorted((d for d in root.iterdir() if d.is_dir() and not _is_link_or_reparse(d)), reverse=True)
     for directory in dirs:
         if not (directory.joinpath("transcript.json").is_file() or directory.joinpath("ozet.md").is_file()):
             continue
@@ -200,11 +226,16 @@ def delete_sessions(sessions_dir, names):
     root = Path(sessions_dir).resolve()
     deleted = []
     for name in names:
-        candidate = (root / name).resolve()
-        if candidate.parent != root or not candidate.exists() or not candidate.is_dir():
+        if not _is_safe_session_name(name):
+            continue
+        raw_candidate = root / name
+        if not raw_candidate.exists() or _is_link_or_reparse(raw_candidate) or not raw_candidate.is_dir():
+            continue
+        resolved = raw_candidate.resolve()
+        if resolved.parent != root or os.path.normcase(str(resolved)) != os.path.normcase(str(raw_candidate)):
             continue
         try:
-            shutil.rmtree(candidate)
+            shutil.rmtree(raw_candidate)
             deleted.append(name)
         except Exception:
             pass
