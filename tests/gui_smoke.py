@@ -93,7 +93,7 @@ def main():
                 assert window.discussion_stack.currentWidget() is window.empty_discussion
                 assert window.start_btn.isVisible() and not window.continue_btn.isVisible()
                 assert "3 tur" in window.roster_preview.text() and "Başkan" in window.roster_preview.text()
-                assert all(row.name_input.text() in window.roster_preview.text() for row in window.persona_rows)
+                assert all(row.name_input.text() in window.roster_preview.text() for row in window.settings_panel.persona_rows)
                 assert window.model_library.table.verticalHeader().isHidden()
                 assert all(window.model_library.table.horizontalHeaderItem(col).text()
                            for col in range(window.model_library.table.columnCount()))
@@ -125,23 +125,23 @@ def main():
                 assert window.tabs.currentWidget() is window.boardroom_tab
                 window.api_settings_btn.click()
                 assert window.tabs.currentWidget() is window.settings_tab
-                assert window.free_api_group.isVisible() and not window.paid_api_group.isVisible()
-                assert not window.summary_provider_combo.model().item(ui.PROVIDER_OPTIONS.index("openai")).isEnabled()
+                assert window.settings_panel.free_api_group.isVisible() and not window.settings_panel.paid_api_group.isVisible()
+                assert not window.settings_panel.summary_provider_combo.model().item(ui.PROVIDER_OPTIONS.index("openai")).isEnabled()
                 if "--screenshots" in sys.argv:
                     app.processEvents()
                     window.grab().save(str(destination / "api_settings_free.png"))
-                    window.usage_mode_combo.showPopup()
+                    window.settings_panel.usage_mode_combo.showPopup()
                     app.processEvents()
-                    popup = window.usage_mode_combo.view().window()
+                    popup = window.settings_panel.usage_mode_combo.view().window()
                     popup.grab().save(str(destination / "api_mode_popup.png"))
-                    window.usage_mode_combo.hidePopup()
-                window.usage_mode_combo.setCurrentIndex(1)
-                assert window.paid_api_group.isVisible() and not window.free_api_group.isVisible()
-                assert not window.allow_paid_check.isChecked()
+                    window.settings_panel.usage_mode_combo.hidePopup()
+                window.settings_panel.usage_mode_combo.setCurrentIndex(1)
+                assert window.settings_panel.paid_api_group.isVisible() and not window.settings_panel.free_api_group.isVisible()
+                assert not window.settings_panel.allow_paid_check.isChecked()
                 if "--screenshots" in sys.argv:
                     app.processEvents()
                     window.grab().save(str(destination / "api_settings_paid.png"))
-                window.usage_mode_combo.setCurrentIndex(0)
+                window.settings_panel.usage_mode_combo.setCurrentIndex(0)
                 window.details_btn.setChecked(False)
                 error = "OpenRouter günlük kotası dolu. Yeni model isteği gönderilmedi."
                 state = {"status": "failed", "last_error": error, "usage_mode": "free"}
@@ -220,38 +220,38 @@ def main():
                 try:
                     paid_window.show()
                     paid_window.open_details_tab(paid_window.settings_tab)
-                    assert paid_window.team_preset_combo.count() == 3 and paid_window.load_team_preset_btn.isVisible()
-                    assert paid_window.summary_model_input.text() == config.PAID_PLAN_MODERATOR
+                    assert paid_window.settings_panel.team_preset_combo.count() == 3 and paid_window.settings_panel.load_team_preset_btn.isVisible()
+                    assert paid_window.settings_panel.summary_model_input.text() == config.PAID_PLAN_MODERATOR
                     assert paid_window.model_library.table.rowCount() == len(config.PAID_PLAN_MODELS)
                     assert all(paid_window.model_library.table.item(row, 3).text() == "1M token: giriş $1 / çıkış $2"
                                for row in range(len(config.PAID_PLAN_MODELS)))
                     for index, preset in enumerate(config.PLAN_TEAM_PRESETS.values()):
-                        paid_window.team_preset_combo.setCurrentIndex(index)
-                        paid_window.load_team_preset_btn.click()
-                        assert tuple(row.model_input.text() for row in paid_window.persona_rows) == preset["models"]
-                        assert paid_window.summary_model_input.text() == preset["chair"]
-                        assert paid_window.rounds_spin.value() == 2
+                        paid_window.settings_panel.team_preset_combo.setCurrentIndex(index)
+                        paid_window.settings_panel.load_team_preset_btn.click()
+                        assert tuple(row.model_input.text() for row in paid_window.settings_panel.persona_rows) == preset["models"]
+                        assert paid_window.settings_panel.summary_model_input.text() == preset["chair"]
+                        assert paid_window.settings_panel.rounds_spin.value() == 2
                         assert paid_window.plan_detail_combo.currentData() == "balanced"
-                    roster = [row.to_dict() for row in paid_window.persona_rows]
-                    buttons = {button.text(): button for button in paid_window.chair_shortcuts.findChildren(QPushButton)}
+                    roster = [row.to_dict() for row in paid_window.settings_panel.persona_rows]
+                    buttons = {button.text(): button for button in paid_window.settings_panel.chair_shortcuts.findChildren(QPushButton)}
                     for label, model in config.PLAN_CHAIR_SHORTCUTS:
                         assert buttons[label].isVisible()
                         buttons[label].click()
-                        assert paid_window.summary_model_input.text() == model
-                    assert [row.to_dict() for row in paid_window.persona_rows] == roster
-                    assert not paid_window.allow_paid_check.isChecked() and paid_window.worker is None
+                        assert paid_window.settings_panel.summary_model_input.text() == model
+                    assert [row.to_dict() for row in paid_window.settings_panel.persona_rows] == roster
+                    assert not paid_window.settings_panel.allow_paid_check.isChecked() and paid_window.worker is None
                 finally:
                     paid_window.close()
                 # A paid key alone must never enable a paid run.
-                window.usage_mode_combo.setCurrentIndex(1)
-                window.paid_key_inputs["openrouter"].setText("separate-paid-demo-key")
+                window.settings_panel.usage_mode_combo.setCurrentIndex(1)
+                window.settings_panel.paid_key_inputs["openrouter"].setText("separate-paid-demo-key")
                 warnings = []
                 original_warning = QMessageBox.warning
                 QMessageBox.warning = lambda *args: warnings.append(True)
                 window.on_start()
                 QMessageBox.warning = original_warning
                 assert warnings and window.worker is None
-                window.usage_mode_combo.setCurrentIndex(0)
+                window.settings_panel.usage_mode_combo.setCurrentIndex(0)
                 window.details_btn.setChecked(False)
                 window.on_start()
                 assert window.discussion_stack.currentWidget() is window.transcript_view
@@ -381,7 +381,7 @@ def main():
                     errors.append("API usage view did not show quota error")
                     app.exit(1)
                     return
-                if window.model_library.table.rowCount() != 4 or window.allow_paid_check.isChecked():
+                if window.model_library.table.rowCount() != 4 or window.settings_panel.allow_paid_check.isChecked():
                     errors.append("Free model library or paid opt-in incorrect")
                     app.exit(1)
                     return

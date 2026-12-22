@@ -92,13 +92,13 @@ class BaselineBehaviorTests(unittest.TestCase):
         self.assertEqual(self.warnings[-1][0], "Eksik bilgi")
 
         window.project_input.setPlainText("Geçerli bir konu")
-        window.persona_rows[0].name_input.setText("Mimar")
-        window.persona_rows[1].name_input.setText("mimar")
+        window.settings_panel.persona_rows[0].name_input.setText("Mimar")
+        window.settings_panel.persona_rows[1].name_input.setText("mimar")
         window.on_start()
         self.assertIsNone(window.worker)
         self.assertEqual(self.warnings[-1][0], "Katılımcılar")
 
-        window.persona_rows[1].name_input.setText("Sen")
+        window.settings_panel.persona_rows[1].name_input.setText("Sen")
         window.on_start()
         self.assertIsNone(window.worker)
         self.assertEqual(self.warnings[-1][0], "Katılımcılar")
@@ -108,31 +108,31 @@ class BaselineBehaviorTests(unittest.TestCase):
         window.project_input.setPlainText("Katman doğrulaması")
 
         # Free mode with non-OpenRouter provider must fail and open settings.
-        window.persona_rows[0].provider_combo.setCurrentIndex(ui.PROVIDER_OPTIONS.index("openai"))
+        window.settings_panel.persona_rows[0].provider_combo.setCurrentIndex(ui.PROVIDER_OPTIONS.index("openai"))
         window.on_start()
         self.assertIsNone(window.worker)
         self.assertEqual(self.warnings[-1][0], "Ücretsiz katman")
         self.assertIs(window.tabs.currentWidget(), window.settings_tab)
 
         # Free mode with missing key must fail.
-        window.persona_rows[0].provider_combo.setCurrentIndex(ui.PROVIDER_OPTIONS.index("openrouter"))
-        window.key_inputs["openrouter"].setText("")
+        window.settings_panel.persona_rows[0].provider_combo.setCurrentIndex(ui.PROVIDER_OPTIONS.index("openrouter"))
+        window.settings_panel.key_inputs["openrouter"].setText("")
         window.on_start()
         self.assertIsNone(window.worker)
         self.assertEqual(self.warnings[-1][0], "API anahtarı")
 
         # Paid mode without explicit permission must fail even when key is present.
-        window.usage_mode_combo.setCurrentIndex(window.usage_mode_combo.findData("paid"))
-        window.paid_key_inputs["openrouter"].setText("paid-key")
-        window.allow_paid_check.setChecked(False)
+        window.settings_panel.usage_mode_combo.setCurrentIndex(window.settings_panel.usage_mode_combo.findData("paid"))
+        window.settings_panel.paid_key_inputs["openrouter"].setText("paid-key")
+        window.settings_panel.allow_paid_check.setChecked(False)
         window.on_start()
         self.assertIsNone(window.worker)
         self.assertEqual(self.warnings[-1][0], "Ücretli katman kapalı")
 
         # Paid plan scope rejects unapproved model IDs.
         window.paid_plan_only = True
-        window.allow_paid_check.setChecked(True)
-        window.persona_rows[0].model_input.setText("unapproved/model")
+        window.settings_panel.allow_paid_check.setChecked(True)
+        window.settings_panel.persona_rows[0].model_input.setText("unapproved/model")
         window.on_start()
         self.assertIsNone(window.worker)
         self.assertEqual(self.warnings[-1][0], "Model seçimi")
@@ -207,15 +207,15 @@ class BaselineBehaviorTests(unittest.TestCase):
         window.last_plan_md = "Önceki plan"
 
         # Layer mismatch must block retry.
-        window.usage_mode_combo.setCurrentIndex(window.usage_mode_combo.findData("paid"))
-        window.allow_paid_check.setChecked(True)
+        window.settings_panel.usage_mode_combo.setCurrentIndex(window.settings_panel.usage_mode_combo.findData("paid"))
+        window.settings_panel.allow_paid_check.setChecked(True)
         window.on_retry_summary()
         self.assertIsNone(window.summary_worker)
         self.assertEqual(self.warnings[-1][0], "Katman değişti")
 
         # Paid session without paid_enabled must block retry.
         engine.routing_config["mode"] = "paid"
-        window.allow_paid_check.setChecked(False)
+        window.settings_panel.allow_paid_check.setChecked(False)
         window.on_retry_summary()
         self.assertIsNone(window.summary_worker)
         self.assertEqual(self.warnings[-1][0], "Ücretli katman")
