@@ -227,6 +227,58 @@ class BaselineBehaviorTests(unittest.TestCase):
         self.assertEqual(window.summary_panel.last_summary_md, "Önceki tam rapor")
         self.assertEqual(window.summary_panel.last_plan_md, "Önceki plan")
 
+    def test_update_classroom_controls_derives_visibility_from_real_worker_state(self):
+        from types import SimpleNamespace
+        window = self.make_window()
+        board = window.boardroom_panel
+        summary = window.summary_panel
+
+        # Idle state: start visible, stop/continue/composer hidden.
+        window.update_classroom_controls()
+        self.assertTrue(board.start_btn.isEnabled() and not board.start_btn.isHidden())
+        self.assertTrue(board.stop_btn.isHidden() and board.continue_btn.isHidden() and board.composer.isHidden())
+
+        # Running + paused between rounds -> continue and composer visible, start hidden, even if start_btn was tampered.
+        window.worker = SimpleNamespace(
+            isRunning=lambda: True, is_stopping=lambda: False,
+            is_paused=True, accepting_messages=True,
+            session_status="paused", completed_rounds=1, rounds=2,
+        )
+        board.start_btn.setEnabled(True)  # Stale button flag must NOT fool update_classroom_controls.
+        window.update_classroom_controls()
+        self.assertFalse(board.start_btn.isEnabled())
+        self.assertTrue(board.start_btn.isHidden())
+        self.assertTrue(board.continue_btn.isEnabled() and not board.continue_btn.isHidden())
+        self.assertTrue(board.composer.isEnabled() and not board.composer.isHidden())
+        self.assertTrue(board.stop_btn.isEnabled() and not board.stop_btn.isHidden())
+
+        # Stopping -> stop disabled (still visible while thread exits), continue & composer hidden.
+        window.worker.is_stopping = lambda: True
+        window.update_classroom_controls()
+        self.assertFalse(board.stop_btn.isEnabled())
+        self.assertFalse(board.stop_btn.isHidden())
+        self.assertTrue(board.continue_btn.isHidden() and board.composer.isHidden())
+
+        # Finished completed with summary_worker running -> busy=True, composer hidden, retry disabled.
+        window.worker = SimpleNamespace(
+            isRunning=lambda: False, is_stopping=lambda: False,
+            is_paused=False, accepting_messages=False,
+            session_status="completed", completed_rounds=2, rounds=2,
+        )
+        window.summary_worker = SimpleNamespace(isRunning=lambda: True)
+        window.update_classroom_controls()
+        self.assertTrue(board.start_btn.isHidden() and board.composer.isHidden())
+        self.assertFalse(board.stop_btn.isHidden())
+        self.assertFalse(summary.retry_summary_btn.isEnabled())
+
+        # Summary worker finished -> starting=True, retry enabled.
+        window.summary_worker = SimpleNamespace(isRunning=lambda: False)
+        window.update_classroom_controls()
+        self.assertTrue(board.start_btn.isEnabled() and not board.start_btn.isHidden())
+        self.assertTrue(summary.retry_summary_btn.isEnabled())
+        window.worker = None
+        window.summary_worker = None
+
 
 if __name__ == "__main__":
     unittest.main()

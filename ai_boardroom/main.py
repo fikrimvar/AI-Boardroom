@@ -170,25 +170,43 @@ class MainWindow(QMainWindow):
     def update_classroom_controls(self):
         advanced = self.details_btn.isChecked()
         panel = self.boardroom_panel
-        starting = panel.start_btn.isEnabled()
-        panel.start_btn.setVisible(starting)
-        panel.continue_btn.setVisible(panel.continue_btn.isEnabled())
-        panel.stop_btn.setVisible(not starting)
-        paused = not starting and bool(self.worker and self.worker.is_paused)
+        worker = self.worker
+        discussion_running = bool(worker and worker.isRunning())
+        summary_running = bool(self.summary_worker and self.summary_worker.isRunning())
+        busy = discussion_running or summary_running
+        starting = not busy
+        stopping = bool(worker and hasattr(worker, "is_stopping") and worker.is_stopping())
+        mode = getattr(worker, "session_status", "")
+        paused = discussion_running and not stopping and bool(getattr(worker, "is_paused", False))
+        can_continue = paused and mode != "awaiting_plan"
+        can_compose = discussion_running and not stopping and bool(getattr(worker, "accepting_messages", False))
+        can_retry_summary = bool(
+            starting and worker
+            and worker.completed_rounds == worker.rounds
+            and mode in ("completed", "summary_failed")
+        )
         show_output = self.paid_plan_only and (starting or paused)
+
+        panel.start_btn.setEnabled(starting)
+        panel.start_btn.setVisible(starting)
+        panel.continue_btn.setEnabled(can_continue)
+        panel.continue_btn.setVisible(can_continue)
+        panel.stop_btn.setEnabled(busy and not stopping)
+        panel.stop_btn.setVisible(busy)
         panel.topic_panel.setVisible(starting)
         panel.set_output_controls_location(starting)
         panel.project_scale_combo.setEnabled(starting)
         panel.code_policy_combo.setEnabled(starting)
         panel.plan_detail_combo.setEnabled(starting)
         panel.output_controls.setVisible(show_output)
-        panel.composer.setVisible(panel.send_btn.isEnabled())
+        panel.set_composer_enabled(can_compose)
+        panel.composer.setVisible(can_compose)
         panel.status_label.setVisible(not starting or bool(panel.status_label.text()))
-        panel.session_location_label.setVisible(advanced and self.worker is not None)
-        mode = getattr(self.worker, "session_status", "")
-        panel.export_transcript_btn.setVisible(self.worker is not None and (advanced or mode == "save_failed"))
+        panel.session_location_label.setVisible(advanced and worker is not None)
+        panel.export_transcript_btn.setVisible(worker is not None and (advanced or mode == "save_failed"))
+        self.summary_panel.retry_summary_btn.setEnabled(can_retry_summary)
         self.summary_panel.retry_summary_btn.setVisible(
-            self.summary_panel.retry_summary_btn.isEnabled()
+            can_retry_summary
             and (advanced or not self.summary_panel.last_plan_md or mode == "summary_failed")
         )
 
@@ -469,18 +487,14 @@ class MainWindow(QMainWindow):
         self.worker.finished.connect(self.on_worker_finished)
         self.worker.state_changed.connect(self.on_state_changed)
         self.worker.routing_event.connect(self.on_route_activity)
-        panel.set_composer_enabled(True)
         panel.project_input.setReadOnly(True)
         self.history_panel.delete_history_btn.setEnabled(False)
         self.history_panel.resume_history_btn.setEnabled(False)
 
-        panel.start_btn.setEnabled(False)
         panel.continue_btn.setText("Sonraki Tura Geç")
-        panel.continue_btn.setEnabled(False)
-        panel.stop_btn.setEnabled(True)
         self.tabs.setCurrentWidget(self.boardroom_tab)
-        self.update_classroom_controls()
         self.worker.start()
+        self.update_classroom_controls()
 
     def on_round_paused(self, rnd):
         panel = self.boardroom_panel
@@ -521,11 +535,10 @@ class MainWindow(QMainWindow):
         else:
             status = f"Tur {rnd} tamamlandı. Sonraki Tura Geç'e basın."
         panel.status_label.setText(status)
-        panel.continue_btn.setEnabled(not awaiting_plan)
         panel.plan_actions.setVisible(awaiting_plan)
         panel.handoff_btn.setVisible(can_handoff)
-        self.update_output_retry_labels()
         self.update_classroom_controls()
+        self.update_output_retry_labels()
         if focus_plan:
             panel.prepare_plan_btn.setFocus(Qt.FocusReason.OtherFocusReason)
 
@@ -687,6 +700,9 @@ class MainWindow(QMainWindow):
         if self._busy():
             panel.layer_status_label.setText("Bu oturum: " + ("Ücretsiz OpenRouter" if state.get("usage_mode") == "free" else "Ücretli / diğer API"))
         panel.set_composer_enabled(bool(self.worker and self.worker.accepting_messages))
+        panel.composer.setVisible(bool(self.worker and self.worker.isRunning()
+                                       and not (hasattr(self.worker, "is_stopping") and self.worker.is_stopping())
+                                       and self.worker.accepting_messages))
         self.tracking_view.setHtml(build_tracking_html(state))
         selected = self.cancel_decision_combo.currentData()
         self.cancel_decision_combo.clear()
@@ -732,8 +748,8 @@ class MainWindow(QMainWindow):
                     session_status=status, state=state)
                 self.summary_panel.show_incomplete_report(report)
         self.update_api_readiness()
-        self.update_output_retry_labels()
         self.update_classroom_controls()
+        self.update_output_retry_labels()
         self.load_history_list()
 
     def on_retry_summary(self):
