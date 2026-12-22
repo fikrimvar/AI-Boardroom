@@ -26,14 +26,9 @@ from .prompts import FLOW_REVIEW, build_summary_prompt, build_turn_prompts
 from .routing import RoutePolicy, PolicyError, RoutesExhausted, DailyQuotaExhausted, EmptyResponseError, error_kind, retry_after_seconds
 
 # --- Ayarlanabilir sabitler ---
-CALL_DELAY_SECONDS = 3       # her API cagrisindan once bu kadar bekle (free-tier limitine takilmamak icin)
 MAX_RETRIES = 2               # rate-limit hatasinda ayni saglayiciyi kac kez daha dene
-RETRY_BACKOFF_SECONDS = 10    # yeniden denemeden once ek bekleme
-SUMMARY_FALLBACK_ORDER = ["gemini", "groq", "openai", "anthropic", "openrouter"]
 LOW_REASONING_PLAN_MODELS = frozenset({PLAN_HAIKU, PLAN_MUSE_EMBER})
 HIGH_REASONING_PLAN_MODELS = frozenset({PLAN_NEON, PLAN_OPUS, PLAN_ASTRA, PLAN_FABLE, PLAN_SOL})
-
-RATE_LIMIT_MARKERS = ["429", "rate limit", "ratelimit", "quota", "resource_exhausted", "resource exhausted"]
 
 DEFAULT_MODELS = {
     "gemini": "gemini-2.0-flash",

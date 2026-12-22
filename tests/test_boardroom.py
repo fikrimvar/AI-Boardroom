@@ -549,11 +549,9 @@ class BoardroomTests(unittest.TestCase):
         self.assertEqual(list(self.path.glob(".boardroom-*")), [])
 
     def test_rate_limit_retry_and_cancelled_delay(self):
-        from ai_boardroom import orchestrator
-        with patch.object(orchestrator, "CALL_DELAY_SECONDS", 0), patch.object(orchestrator, "RETRY_BACKOFF_SECONDS", 0):
-            with patch.object(self.worker, "_raw_call", side_effect=[RuntimeError("429"), "ok"]) as call:
-                self.assertEqual(self.worker._call_provider_with_retry("openai", "fake", "", ""), "ok")
-                self.assertEqual(call.call_count, 2)
+        with patch.object(self.worker, "_raw_call", side_effect=[RuntimeError("429"), "ok"]) as call:
+            self.assertEqual(self.worker._call_provider_with_retry("openai", "fake", "", ""), "ok")
+            self.assertEqual(call.call_count, 2)
         self.worker.stop()
         from ai_boardroom.orchestrator import DiscussionStopped
         with self.assertRaises(DiscussionStopped):

@@ -55,7 +55,6 @@ def main():
                  "Türkçe, en fazla 120 kelime ve kısa META satırları kullan."},
     ]
     # Only these free OpenRouter calls are allowed in this diagnostic run.
-    orchestrator.SUMMARY_FALLBACK_ORDER = ["openrouter"]
     orchestrator.MAX_RETRIES = 0
     session = new_session_dir(topic)
     worker = orchestrator.DiscussionEngine(topic, personas, 2, {"openrouter": key}, queue.Queue(),
