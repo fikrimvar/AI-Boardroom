@@ -2,12 +2,14 @@
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import json
+import re
 
 from .config import CONFIG_DIR
 from .storage import atomic_write
 
 CATALOG_FILE = CONFIG_DIR / "openrouter_models.json"
 CATALOG_VERSION = 1
+MODEL_ID_RE = re.compile(r"[A-Za-z0-9_.:/@+\-]{1,200}")
 
 
 def is_free(entry):
@@ -86,6 +88,18 @@ def merged_models(catalog, custom):
         elif key[0] != "openrouter":
             entries[key] = {**item, "source": "custom", "tier": "unverified", "custom": True}
     return sorted(entries.values(), key=lambda m: (m["tier"] != "free", m.get("name", m["id"]).casefold()))
+
+
+def is_valid_model_id(identifier):
+    return bool(isinstance(identifier, str) and MODEL_ID_RE.fullmatch(identifier.strip()))
+
+
+def filter_catalog_entries(catalog, custom, allowed_ids=None):
+    entries = merged_models(catalog, custom)
+    if allowed_ids is None:
+        return entries
+    return [entry for entry in entries if entry["provider"] == "openrouter"
+            and entry["id"] in allowed_ids and has_paid_text_price(entry)]
 
 
 def price_label(entry):

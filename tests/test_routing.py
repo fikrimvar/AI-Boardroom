@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 from test_boardroom import DiscussionWorker, RAW_CALL
 from ai_boardroom.config import active_api_keys
-from ai_boardroom.model_catalog import CATALOG_VERSION, cached_catalog, is_free, merged_models, normalize_catalog
+from ai_boardroom.model_catalog import (CATALOG_VERSION, cached_catalog, filter_catalog_entries,
+                                        is_free, is_valid_model_id, merged_models, normalize_catalog)
 from ai_boardroom.routing import RoutePolicy, PolicyError, RequestPacer, error_kind, retry_after_seconds
 from ai_boardroom.session_log import build_routing_report
 
@@ -593,6 +594,14 @@ class RoutingTests(unittest.TestCase):
         error.body["metadata"]["limit_source"] = "openrouter_free_tier_daily"
         self.assertEqual(error_kind(error), "daily_quota")
         self.assertEqual(retry_after_seconds(error, now=1000), 0)
+
+    def test_model_id_validation_and_scoped_catalog_filtering(self):
+        self.assertTrue(is_valid_model_id("openrouter/demo:free"))
+        self.assertFalse(is_valid_model_id("has space"))
+        self.assertFalse(is_valid_model_id(""))
+        data = catalog()
+        scoped = filter_catalog_entries(data, [{"provider": "openai", "id": "paid", "name": "Native"}], {"paid", "a:free"})
+        self.assertEqual([(m["provider"], m["id"]) for m in scoped], [("openrouter", "paid")])
 
 
 if __name__ == "__main__":

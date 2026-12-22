@@ -1,6 +1,5 @@
 """Model library and pickers. Catalog requests never use API credentials."""
 from copy import deepcopy
-import re
 from urllib.parse import quote
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer, QUrl
@@ -9,7 +8,8 @@ from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushBut
     QComboBox, QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem, QAbstractItemView,
     QHeaderView, QDialog, QDialogButtonBox, QFormLayout, QMessageBox)
 
-from .model_catalog import cached_catalog, fetch_catalog, has_paid_text_price, save_catalog, merged_models, price_label
+from .model_catalog import (cached_catalog, fetch_catalog, filter_catalog_entries,
+                            is_valid_model_id, price_label, save_catalog)
 
 PROVIDERS = ["openrouter", "openai", "anthropic", "gemini", "groq"]
 
@@ -98,7 +98,7 @@ class ModelEditor(QDialog):
 
     def validate(self):
         identifier = self.identifier.text().strip()
-        if not re.fullmatch(r"[A-Za-z0-9_.:/@+\-]{1,200}", identifier):
+        if not is_valid_model_id(identifier):
             QMessageBox.warning(self, "Model kimliği", "Boşluksuz, sağlayıcının verdiği tam model kimliğini girin.")
             return
         self.accept()
@@ -169,11 +169,7 @@ class ModelLibrary(QWidget):
             QTimer.singleShot(0, self.refresh)
 
     def entries(self):
-        entries = merged_models(self.catalog, self.custom_models)
-        if self.allowed_ids is None:
-            return entries
-        return [entry for entry in entries if entry["provider"] == "openrouter"
-                and entry["id"] in self.allowed_ids and has_paid_text_price(entry)]
+        return filter_catalog_entries(self.catalog, self.custom_models, self.allowed_ids)
 
     def set_scope(self, allowed_ids):
         self.allowed_ids = allowed_ids
