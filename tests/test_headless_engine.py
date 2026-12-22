@@ -245,17 +245,25 @@ class HeadlessEngineAndWorkerTests(unittest.TestCase):
             self.assertEqual(len(seen["finished"]), 1)
             events_before_retry = len(seen["routing"])
 
-            # SummaryWorker runs on the same engine and still bridges routing_event via DiscussionWorker.
-            summary_worker = SummaryWorker(worker, "openrouter", "demo/a:free")
-            summary_worker.result.connect(lambda text, source: seen["rebuilt"].append((text, source)))
-            summary_worker.start()
-            for _ in range(400):
+            # SummaryWorker runs on the same engine via prepare_summary_retry and still bridges routing_event.
+            from unittest.mock import patch
+            from ai_boardroom import routing
+            worker.prepare_summary_retry(
+                {"openrouter": "test-key"},
+                {"mode": "free", "free_interval_seconds": 0, "max_retries": 0,
+                 "free_fallbacks": [], "free_catalog_fallback": False},
+            )
+            with patch.object(routing, "fetch_catalog", side_effect=AssertionError("default fetch_catalog must not run")):
+                summary_worker = SummaryWorker(worker, "openrouter", "demo/a:free")
+                summary_worker.result.connect(lambda text, source: seen["rebuilt"].append((text, source)))
+                summary_worker.start()
+                for _ in range(400):
+                    app.processEvents()
+                    if not summary_worker.isRunning() and seen["rebuilt"]:
+                        break
+                    time.sleep(0.01)
+                summary_worker.wait(2000)
                 app.processEvents()
-                if not summary_worker.isRunning() and seen["rebuilt"]:
-                    break
-                time.sleep(0.01)
-            summary_worker.wait(2000)
-            app.processEvents()
 
             self.assertEqual(len(seen["rebuilt"]), 1)
             self.assertGreater(len(seen["routing"]), events_before_retry)
@@ -433,6 +441,61 @@ class HeadlessEngineAndWorkerTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 engine.run()
             self.assertEqual(calls, ["role", "summary"])
+
+    def test_prepare_summary_retry_preserves_injected_catalog_loader(self):
+        from unittest.mock import patch
+        from ai_boardroom import routing
+        from ai_boardroom.orchestrator import DiscussionEngine
+        from ai_boardroom.routing import RequestPacer
+
+        with tempfile.TemporaryDirectory(prefix="boardroom-o3-") as tmp:
+            session_dir = Path(tmp)
+            loader_calls = []
+            catalog = {"models": [
+                {"provider": "openrouter", "id": "demo/free-a:free", "name": "Free A", "tier": "free",
+                 "pricing": {"prompt": "0", "completion": "0"}},
+            ]}
+
+            def custom_loader():
+                loader_calls.append(True)
+                return catalog
+
+            def runner(**req):
+                if req.get("system_prompt") is None:
+                    return {"text": "## Kullan\nSQLite\n## Yap\n1. Kur\n## Yapma\nYok\n## Doğrula\nTest",
+                            "actual_model": "demo/free-a:free", "cost": 0, "finish_reason": "stop"}
+                return {"text": "Görüş.\n---META---\nGÖRÜŞ: Test | Tamam | Gerekçe",
+                        "actual_model": "demo/free-a:free", "cost": 0, "finish_reason": "stop"}
+
+            clock = [1000.0]
+            cfg = {"mode": "free", "free_interval_seconds": 0, "max_retries": 0,
+                   "free_fallbacks": [], "free_catalog_fallback": False}
+            engine = DiscussionEngine(
+                "Ö3 katalog sağlayıcı testi",
+                [{"name": "Mimar", "role": "Test", "provider": "openrouter", "model": "demo/free-a:free"}],
+                1, {"openrouter": "fake-key"},
+                summary_provider="openrouter", summary_model="demo/free-a:free",
+                session_path=session_dir,
+                routing_config=cfg,
+                catalog_loader=custom_loader,
+                pacer=RequestPacer(clock=lambda: clock[0]),
+                request_runner=runner,
+                quota_loader=lambda key: None,
+            )
+            def advance_wait(seconds, reason=""):
+                engine._check_stop()
+                clock[0] += seconds
+            engine._routing_wait = advance_wait
+
+            with patch.object(routing, "fetch_catalog", side_effect=AssertionError("default fetch_catalog must not run")):
+                engine.run()
+                self.assertEqual(engine.session_status, "completed")
+                engine.prepare_summary_retry({"openrouter": "fake-key"}, cfg)
+                self.assertIs(engine.route_policy.catalog_loader, custom_loader)
+                summary, source = engine.generate_summary_only("openrouter", "demo/free-a:free")
+                self.assertIn("SQLite", summary)
+                self.assertIn("demo/free-a:free", source)
+            self.assertGreaterEqual(len(loader_calls), 2)
 
 
 if __name__ == "__main__":

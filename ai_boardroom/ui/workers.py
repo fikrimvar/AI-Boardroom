@@ -59,8 +59,10 @@ class DiscussionWorker(QThread):
     def set_output_limit(self, limit):
         return self.engine.set_output_limit(limit)
 
-    def prepare_summary_retry(self, api_keys, routing_config, output_limit=None):
-        return self.engine.prepare_summary_retry(api_keys, routing_config, output_limit=output_limit)
+    def prepare_summary_retry(self, api_keys, routing_config, output_limit=None, catalog_loader=None):
+        return self.engine.prepare_summary_retry(
+            api_keys, routing_config, output_limit=output_limit, catalog_loader=catalog_loader
+        )
 
     def submit_user_message(self, text, *, objection=False, question=False):
         return self.engine.submit_user_message(text, objection=objection, question=question)

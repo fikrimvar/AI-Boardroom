@@ -155,7 +155,8 @@ class DiscussionEngine:
         self.api_errors = []
         self.callback_errors = []
         self._last_call_details = {}
-        self.route_policy = RoutePolicy(routing_config, catalog_loader)
+        self._catalog_loader = catalog_loader
+        self.route_policy = RoutePolicy(routing_config, self._catalog_loader)
         self.routing_config = self.route_policy.config
         self.pacer = pacer or routing.PACER
         self.routing_events = []
@@ -241,12 +242,14 @@ class DiscussionEngine:
             normalized = normalize_plan_options({**self.discussion_options, "output_limit": limit})
             self.discussion_options["output_limit"] = normalized["output_limit"]
 
-    def prepare_summary_retry(self, api_keys, routing_config, output_limit=None):
+    def prepare_summary_retry(self, api_keys, routing_config, output_limit=None, catalog_loader=None):
         with self._lock:
             if self._active_operation is not None:
                 raise RuntimeError("Motor çalışırken özet yenileme hazırlığı yapılamaz.")
+            if catalog_loader is not None:
+                self._catalog_loader = catalog_loader
             self.api_keys = dict(api_keys)
-            self.route_policy = RoutePolicy(deepcopy(routing_config))
+            self.route_policy = RoutePolicy(deepcopy(routing_config), self._catalog_loader)
             self.routing_config = self.route_policy.config
             if output_limit is not None:
                 self.set_output_limit(output_limit)
