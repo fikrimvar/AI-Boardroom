@@ -618,6 +618,50 @@ class HeadlessEngineAndWorkerTests(unittest.TestCase):
                 self.assertNotIn(synthetic_secret, text, f"Primary secret leaked to {surface_name}")
                 self.assertNotIn(synthetic_secondary, text, f"Secondary secret leaked to {surface_name}")
 
+    def test_state_changed_notifications_preserve_checkpoint_order_across_threads(self):
+        import threading
+        from ai_boardroom.orchestrator import DiscussionCallbacks, DiscussionEngine
+
+        with tempfile.TemporaryDirectory(prefix="boardroom-y2-") as tmp:
+            session_dir = Path(tmp)
+            first_entered = threading.Event()
+            second_started = threading.Event()
+            delivered = []
+
+            def on_state(state):
+                if not first_entered.is_set():
+                    first_entered.set()
+                    second_started.wait(2)
+                    # Give the concurrent submit_user_message thread a window to overtake if unlocked.
+                    time.sleep(0.1)
+                delivered.append(list(state.get("pending_user_message_ids", [])))
+
+            engine = DiscussionEngine(
+                "Y2 durum sırası testi",
+                [{"name": "Mimar", "role": "Test", "provider": "openai", "model": "fake-a"}],
+                1, {"openai": "fake-key"},
+                summary_provider="openai", summary_model="fake-a",
+                session_path=session_dir,
+                callbacks=DiscussionCallbacks(on_state_changed=on_state),
+            )
+
+            t1 = threading.Thread(target=lambda: engine._route_event("wait", seconds=1, reason="Test"))
+
+            def submit_msg():
+                self.assertTrue(first_entered.wait(5))
+                second_started.set()
+                engine.submit_user_message("Kullanıcı sorusu?", question=True)
+
+            t2 = threading.Thread(target=submit_msg)
+            t1.start()
+            t2.start()
+            t1.join(5)
+            t2.join(5)
+            self.assertFalse(t1.is_alive())
+            self.assertFalse(t2.is_alive())
+            self.assertEqual(delivered, [[], ["M1"]])
+            self.assertEqual(engine.snapshot()["pending_user_message_ids"], ["M1"])
+
 
 if __name__ == "__main__":
     unittest.main()

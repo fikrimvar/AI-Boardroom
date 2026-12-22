@@ -289,8 +289,9 @@ class DiscussionEngine:
             return state
 
     def checkpoint(self):
-        state = self._write_checkpoint()
-        self._emit("on_state_changed", state)
+        with self._lock:
+            state = self._write_checkpoint()
+            self._emit("on_state_changed", state)
 
     def _record(self, entry):
         with self._lock:
@@ -302,7 +303,7 @@ class DiscussionEngine:
                 # Keep even a failed-to-save message visible and available to manual export.
                 self._emit("on_message", entry)
                 raise
-        self._emit("on_state_changed", state)
+            self._emit("on_state_changed", state)
         self._emit("on_message", entry)
 
     def submit_user_message(self, text, *, objection=False, question=False):
@@ -467,18 +468,18 @@ class DiscussionEngine:
             self.last_error = f"İşlem başarısız ({type(exc).__name__}); tamamlanan mesajlar korundu."
             self._emit("on_error", self.last_error)
         finally:
-            self.accepting_messages = False
-            state = None
-            try:
-                state = self._write_checkpoint()
-                if self.session_path and self.session_status != "completed":
-                    save_incomplete_report(self.session_path, self.project, self.transcript, state)
-            except Exception:
-                self.session_status = "save_failed"
-                self._emit("on_error", "Kayıt diske yazılamadı. Uygulamayı kapatmadan konuşmayı dışa aktarın.")
-            if state is not None:
-                self._emit("on_state_changed", state)
             with self._lock:
+                self.accepting_messages = False
+                state = None
+                try:
+                    state = self._write_checkpoint()
+                    if self.session_path and self.session_status != "completed":
+                        save_incomplete_report(self.session_path, self.project, self.transcript, state)
+                except Exception:
+                    self.session_status = "save_failed"
+                    self._emit("on_error", "Kayıt diske yazılamadı. Uygulamayı kapatmadan konuşmayı dışa aktarın.")
+                if state is not None:
+                    self._emit("on_state_changed", state)
                 self.is_running = False
                 self._active_operation = None
             self._emit("on_session_ended", self.session_status)
@@ -696,7 +697,7 @@ class DiscussionEngine:
                     save_summary_md(self.session_path, self.project, self.transcript, summary, source, state=state)
                 except OSError:
                     self._emit("on_status", "Plan oturum kaydına yazıldı. Markdown dosyası oluşturulamadı.")
-        self._emit("on_state_changed", state)
+            self._emit("on_state_changed", state)
 
     def generate_summary_only(self, provider=None, model=None):
         with self._lock:
@@ -1153,7 +1154,7 @@ class DiscussionEngine:
         with self._lock:
             self.routing_events.append(event)
             state = self._write_checkpoint()
-        self._emit("on_state_changed", state)
+            self._emit("on_state_changed", state)
         self._emit("on_routing_event", dict(event))
         return event
 
