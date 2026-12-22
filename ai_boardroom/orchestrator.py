@@ -62,10 +62,11 @@ class DiscussionStopped(Exception):
 class CallbackError(RuntimeError):
     """An observer callback failed; distinct from provider, transport, and disk errors."""
 
-    def __init__(self, callback_name, original):
-        super().__init__(f"Bildirim hatası ({callback_name}): {type(original).__name__}: {original}")
+    def __init__(self, callback_name, error_type):
+        type_name = error_type if isinstance(error_type, str) else type(error_type).__name__
+        super().__init__(f"Bildirim hatası ({callback_name}): {type_name}.")
         self.callback_name = callback_name
-        self.original = original
+        self.error_type = type_name
 
 
 class SummaryFailed(RuntimeError):
@@ -266,17 +267,18 @@ class DiscussionEngine:
             callback(*args)
             return True
         except Exception as exc:
-            record = {"callback": name, "error_type": type(exc).__name__, "message": str(exc)}
+            error_type = type(exc).__name__
+            record = {"callback": name, "error_type": error_type}
             with self._lock:
                 self.callback_errors.append(record)
-            logger.warning("DiscussionEngine callback '%s' failed (%s): %s", name, type(exc).__name__, exc)
+            logger.warning("DiscussionEngine callback '%s' failed (%s)", name, error_type)
             error_cb = getattr(self.callbacks, "on_callback_error", None)
             if error_cb is not None and name != "on_callback_error":
                 try:
                     error_cb(name, exc)
                 except Exception as cb_exc:
-                    logger.warning("DiscussionEngine callback 'on_callback_error' failed (%s): %s",
-                                   type(cb_exc).__name__, cb_exc)
+                    logger.warning("DiscussionEngine callback 'on_callback_error' failed (%s)",
+                                   type(cb_exc).__name__)
             return False
 
     def _write_checkpoint(self):
@@ -488,8 +490,8 @@ class DiscussionEngine:
         self.checkpoint()
         if not self._emit("on_round_paused", round_number) and self.is_paused:
             self.stop()
-            last = self.callback_errors[-1] if self.callback_errors else {"message": "on_round_paused failed"}
-            raise CallbackError("on_round_paused", RuntimeError(last["message"]))
+            last = self.callback_errors[-1] if self.callback_errors else {"error_type": "RuntimeError"}
+            raise CallbackError("on_round_paused", last["error_type"])
         while self.is_paused:
             self._check_stop()
             self._stop_event.wait(0.05)

@@ -549,6 +549,75 @@ class HeadlessEngineAndWorkerTests(unittest.TestCase):
             self.assertTrue(engine.is_stopping())
             self.assertEqual(engine.session_status, "stopped")
 
+    def test_callback_errors_do_not_leak_raw_exception_text_to_logs_or_reports(self):
+        import logging
+        from ai_boardroom import orchestrator
+        from ai_boardroom.orchestrator import DiscussionCallbacks, DiscussionEngine
+        from ai_boardroom.routing import RequestPacer
+
+        synthetic_secret = "SYNTHETIC_TOKEN_DO_NOT_LEAK_7741"
+        synthetic_secondary = "SYNTHETIC_SECONDARY_SECRET_8852"
+        captured_logs = []
+
+        class MemoryHandler(logging.Handler):
+            def emit(self, record):
+                captured_logs.append(self.format(record))
+
+        handler = MemoryHandler()
+        orch_logger = logging.getLogger(orchestrator.__name__)
+        orch_logger.addHandler(handler)
+        self.addCleanup(orch_logger.removeHandler, handler)
+
+        with tempfile.TemporaryDirectory(prefix="boardroom-y1-") as tmp:
+            session_dir = Path(tmp)
+
+            def runner(**req):
+                return {"text": "İlk tur görüşü.\n---META---\nGÖRÜŞ: Test | Tamam | Gerekçe",
+                        "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+
+            def failing_pause(_rnd):
+                raise RuntimeError(f"sensitive detail: {synthetic_secret}")
+
+            def failing_error_handler(_name, _exc):
+                raise ValueError(f"secondary detail: {synthetic_secondary}")
+
+            clock = [1000.0]
+            engine = DiscussionEngine(
+                "Y1 gizlilik testi",
+                [{"name": "Mimar", "role": "Test", "provider": "openai", "model": "fake-a"}],
+                2, {"openai": "fake-key"},
+                summary_provider="openai", summary_model="fake-a",
+                session_path=session_dir,
+                routing_config={"mode": "paid", "paid_enabled": True, "automatic_fallback": False,
+                                "max_retries": 0, "paid_interval_seconds": 0, "backoff_seconds": 0},
+                pacer=RequestPacer(clock=lambda: clock[0]),
+                request_runner=runner,
+                callbacks=DiscussionCallbacks(
+                    on_round_paused=failing_pause,
+                    on_callback_error=failing_error_handler,
+                ),
+            )
+            engine.run()
+
+            self.assertEqual(engine.session_status, "failed")
+            self.assertIn("on_round_paused", engine.last_error)
+            self.assertIn("RuntimeError", engine.last_error)
+            self.assertTrue(any(
+                item["callback"] == "on_round_paused" and item["error_type"] == "RuntimeError"
+                for item in engine.callback_errors
+            ))
+
+            surfaces = {
+                "logs": "\n".join(captured_logs),
+                "callback_errors": json.dumps(engine.callback_errors, ensure_ascii=False),
+                "last_error": engine.last_error,
+                "transcript.json": (session_dir / "transcript.json").read_text(encoding="utf-8"),
+                "oturum_raporu.md": (session_dir / "oturum_raporu.md").read_text(encoding="utf-8"),
+            }
+            for surface_name, text in surfaces.items():
+                self.assertNotIn(synthetic_secret, text, f"Primary secret leaked to {surface_name}")
+                self.assertNotIn(synthetic_secondary, text, f"Secondary secret leaked to {surface_name}")
+
 
 if __name__ == "__main__":
     unittest.main()
