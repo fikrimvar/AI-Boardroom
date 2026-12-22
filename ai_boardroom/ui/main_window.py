@@ -279,6 +279,7 @@ class MainWindow(QMainWindow):
             lambda: SESSIONS_DIR,
             self._busy,
             open_url_getter=lambda: QDesktopServices.openUrl,
+            recovery_active_getter=lambda: not self.recovery_banner.isHidden(),
             parent=self,
         )
         self.history_panel.resume_requested.connect(self.resume_saved_session)
@@ -299,7 +300,7 @@ class MainWindow(QMainWindow):
             self.recovery_banner.hide()
 
     def load_history_list(self, *, offer_recovery=False):
-        self.history_panel.load_history_list(offer_recovery=offer_recovery or self.recovery_banner.isVisible())
+        self.history_panel.load_history_list(offer_recovery=offer_recovery or not self.recovery_banner.isHidden())
 
     def setup_settings_tab(self):
         self.settings_panel = SettingsPanel(
@@ -364,6 +365,7 @@ class MainWindow(QMainWindow):
                                             self.boardroom_panel.discussion_options())
 
     def dismiss_startup_recovery(self):
+        self.startup_resume_source = None
         self.recovery_banner.hide()
         self.tabs.setCurrentWidget(self.boardroom_tab)
         self.boardroom_panel.project_input.setFocus()

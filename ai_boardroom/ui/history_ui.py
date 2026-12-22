@@ -54,11 +54,12 @@ class HistoryPanel(QWidget):
     resume_requested = pyqtSignal(str)
     recovery_candidate_changed = pyqtSignal(object)
 
-    def __init__(self, sessions_dir_getter, is_busy, *, open_url_getter=None, parent=None):
+    def __init__(self, sessions_dir_getter, is_busy, *, open_url_getter=None, recovery_active_getter=None, parent=None):
         super().__init__(parent)
         self._sessions_dir_getter = sessions_dir_getter
         self._is_busy = is_busy
         self._open_url_getter = open_url_getter or (lambda: QDesktopServices.openUrl)
+        self._recovery_active_getter = recovery_active_getter or (lambda: False)
         self.history_views = None
         self.history_state = None
 
@@ -303,7 +304,7 @@ class HistoryPanel(QWidget):
         )
         if reply == QMessageBox.StandardButton.Yes:
             delete_sessions(self._sessions_dir_getter(), [item.data(Qt.ItemDataRole.UserRole) for item in selected_items])
-            self.load_history_list()
+            self.load_history_list(offer_recovery=bool(self._recovery_active_getter()))
             self.history_view.clear()
 
     def on_open_session_folder(self):

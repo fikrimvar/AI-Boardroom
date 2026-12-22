@@ -376,6 +376,51 @@ class BaselineBehaviorTests(unittest.TestCase):
             for _ in range(20):
                 self.app.processEvents()
 
+    def test_deleting_recoverable_session_updates_or_hides_recovery_banner(self):
+        from PyQt6.QtCore import Qt
+
+        participants = [{"name": "Mimar", "role": "Test", "provider": "openrouter", "model": config.OPENROUTER_MODELS[0]}]
+        base = {
+            "schema_version": 2, "participants": participants, "rounds": 2, "completed_rounds": 1,
+            "usage_mode": "free", "summary": "", "status": "stopped",
+        }
+        older = self.sessions / "20261201_100000_older"
+        older.mkdir()
+        session_log.save_transcript_json(older, "Eski kurtarılabilir oturum", [], **{**base, "timestamp": "2026-12-01T10:00:00"})
+        newer = self.sessions / "20261201_110000_newer"
+        newer.mkdir()
+        session_log.save_transcript_json(newer, "Yeni kurtarılabilir oturum", [], **{**base, "timestamp": "2026-12-01T11:00:00"})
+
+        window = self.make_window()
+        self.assertEqual(window.startup_resume_source, newer.name)
+        self.assertFalse(window.recovery_banner.isHidden())
+
+        def select_by_name(target_name):
+            lst = window.history_panel.history_list
+            lst.clearSelection()
+            for row in range(lst.count()):
+                item = lst.item(row)
+                if item.data(Qt.ItemDataRole.UserRole) == target_name:
+                    item.setSelected(True)
+                    lst.setCurrentRow(row)
+                    return
+            self.fail(f"Session not found in history list: {target_name}")
+
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            select_by_name(newer.name)
+            window.history_panel.on_delete_history()
+            self.assertFalse(newer.exists())
+            self.assertTrue(older.exists())
+            self.assertEqual(window.startup_resume_source, older.name)
+            self.assertFalse(window.recovery_banner.isHidden())
+            self.assertIn("Eski kurtarılabilir oturum", window.recovery_label.text())
+
+            select_by_name(older.name)
+            window.history_panel.on_delete_history()
+            self.assertFalse(older.exists())
+            self.assertIsNone(window.startup_resume_source)
+            self.assertTrue(window.recovery_banner.isHidden())
+
 
 if __name__ == "__main__":
     unittest.main()
