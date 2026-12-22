@@ -136,6 +136,53 @@ Uygulama açılırken yarım kalmış bir oturum bulunursa **Kaldığı Yerden D
 
 Uygulama ayrı bir veritabanı dosyası veya kurulu ayar dosyası gerektirmez; ilk açılışta kendi profil klasörünü, varsayılan `config.json` dosyasını ve `sessions/` dizinini otomatik oluşturur. Varsayılan kayıt yolu Windows’ta `%USERPROFILE%\.yz_panel`, macOS ve Linux’ta `~/.yz_panel` klasörüdür. API anahtarları ve oturum kayıtları yalnızca yerel cihazda saklanır; gerçek API çağrısı yapıldığında ilgili konu ve tartışma bağlamı seçilen sağlayıcıya (OpenRouter vb.) gönderilir. Sonuçları uygulamadan önce rapordaki gerekçeleri ve alıntılanan görüşleri inceleyin.
 
+## Terminal (CLI)
+
+CLI, masaüstü uygulamasının mevcut yerel ayarlarını ve oturum kayıtlarını kullanır. Terminalde yapılan kadro seçimleri yalnız CLI sürecinde saklanır. Uygulamanın kök dizininden başlatın.
+
+```powershell
+.\.venv\Scripts\python.exe -m ai_boardroom.cli
+```
+
+Komutları aynı terminal oturumunda, tartışma sürerken verebilirsiniz.
+
+| Komut | İşlem |
+| --- | --- |
+| `help` / `participants` | Komutları veya mevcut kadro seçimini gösterir. |
+| `participants {"participants":[...],"chair":{...}}` | Sonraki tartışma için katılımcı ve başkan seçer. Katılımcıda `name`, `role`, `provider`, `model`; başkanda `provider`, `model` bulunur. |
+| `start Proje açıklaması` | Yerel ayarlardaki kadro ve tur sayısıyla başlar. JSON parametreleriyle `project`, `participants`, `chair`, `rounds`, `mode` ve `allow_paid` de verilebilir. |
+| `status` | Tur, oturum durumu, soru ve kullanım kayıtlarını gösterir. |
+| `message Bir not` / `question Bir soru?` / `objection Bir itiraz` | Kullanıcı müdahalesi ekler. |
+| `continue` | Duraklatılmış tartışmada sonraki tura geçer veya eksik turu sürdürür. |
+| `extra_round {"participants":["Mimar"],"instruction":"Soruyu yanıtla"}` | Plan bekleme aşamasında ek tur açar. |
+| `approve Kısa tut` | Nihai planı açıkça onaylar. Yanıtsız sorulara ayrıca izin vermek için `approve {"allow_unanswered_questions":true}` kullanılabilir. |
+| `stop` | Aktif tartışmayı durdurur. |
+| `export json` / `export md` | Oturum sonucunu JSON veya Markdown verir. JSON parametrelerinde `session_id` ile eski kayıt seçilebilir. |
+| `history` | Kayıtlı oturumları listeler. |
+| `shutdown` | Aktif motoru güvenli biçimde durdurup CLI'ı kapatır. |
+
+Ücretli bir oturumda `start` komutuna açıkça `"mode":"paid","allow_paid":true` verilmesi gerekir. Model, katalog ve anahtar doğrulamaları mevcut motor kurallarıyla yapılır. Nihai plan kendiliğinden onaylanmaz. Terminal kapanışında (girişin sona ermesi veya Ctrl+C) aktif oturum durdurulur ve motorun çıkışı beklenir.
+
+### JSON Lines (otomatik kullanım)
+
+```powershell
+.\.venv\Scripts\python.exe -m ai_boardroom.cli --jsonl
+```
+
+Her UTF-8 giriş satırı, benzersiz bir metin `id` değeri, `command` adı ve isteğe bağlı `params` nesnesi içermelidir. Örnek istekler:
+
+```jsonl
+{"id":"1","command":"status"}
+{"id":"2","command":"start","params":{"project":"Proje açıklaması","rounds":2}}
+{"id":"3","command":"message","params":{"text":"Veri nerede saklanacak?","kind":"question"}}
+{"id":"4","command":"continue"}
+{"id":"5","command":"approve","params":{"format_note":"Kısa ve uygulanabilir"}}
+{"id":"6","command":"export","params":{"format":"json"}}
+{"id":"7","command":"shutdown"}
+```
+
+İstekleri süreç açıkken, alınan durum ve olaylara göre gönderin. Komut yanıtı `type: "response"`, aynı `id` ve `ok` alanını taşır. Başarılı yanıt `result`, başarısız yanıt `error` (`code`, `message`) içerir. Asenkron olaylar ise `type: "event"`, `session_id`, artan `sequence`, `event` ve `data` alanlarıyla iletilir. Olaylar komut yanıtlarından önce veya sonra gelebilir. `status` sonucundaki `active=false` yeni oturumun açılabileceğini gösterir. JSON Lines modunda stdout protokol mesajlarına ayrılmıştır, tanı çıktıları stderr'e gönderilir.
+
 ## Proje yapısı
 
 Bir oturumun arayüzden model çağrısına ve yerel rapora nasıl ulaştığını [Mimari ve Kod Bağlam Haritası](MIMARI.md), bilinen teknik borçları ve sonraki adımları [Yol Haritası](YOL_HARITASI.md), uygulamanın aynı senaryoda farklı model kadrolarıyla ürettiği gerçek çıktıları [Giriş Kadrosu Raporu](ORNEK_RAPOR_GIRIS.md) ile [Ekonomik · Uzman Başkan Raporu](ORNEK_RAPOR_UZMAN_BASKAN.md), çıkan planın harici bir ücretsiz modele devredilerek doğrulandığı testi ise [Örnek Plan Anlama Testi](ORNEK_PLAN_ANLAMA_TESTI.md) gösterir.
@@ -143,6 +190,7 @@ Bir oturumun arayüzden model çağrısına ve yerel rapora nasıl ulaştığın
 ```text
 ai_boardroom/      PyQt6 bağımsız 13 çekirdek modül (motor, servis, yönlendirme, katalog, kayıt) ve GUI başlatıcıları (main.py, __main__.py)
 ai_boardroom/ui/   PyQt6 masaüstü arayüz panelleri, ana pencere ve QThread işçi adaptörleri
+ai_boardroom/cli.py ve cli_session.py  Terminal, JSON Lines ve ortak CLI oturum komutları
 tests/             Otomatik birim/mimari testleri ve çevrimdışı Qt arayüz testi
 tools/             Windows kısayolu ve gerçek API kontrol araçları
 ```
