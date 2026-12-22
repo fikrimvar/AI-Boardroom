@@ -203,8 +203,8 @@ class BaselineBehaviorTests(unittest.TestCase):
         engine.summary_text = "Önceki özet"
         worker = DiscussionWorker(engine=engine)
         window.worker = worker
-        window.last_summary_md = "Önceki tam rapor"
-        window.last_plan_md = "Önceki plan"
+        window.summary_panel.last_summary_md = "Önceki tam rapor"
+        window.summary_panel.last_plan_md = "Önceki plan"
 
         # Layer mismatch must block retry.
         window.settings_panel.usage_mode_combo.setCurrentIndex(window.settings_panel.usage_mode_combo.findData("paid"))
@@ -224,8 +224,8 @@ class BaselineBehaviorTests(unittest.TestCase):
         with patch.object(engine, "save_summary_result", side_effect=OSError("disk")):
             window.on_summary_rebuilt("Yeni özet", "Test")
         self.assertTrue(window._summary_retry_failed)
-        self.assertEqual(window.last_summary_md, "Önceki tam rapor")
-        self.assertEqual(window.last_plan_md, "Önceki plan")
+        self.assertEqual(window.summary_panel.last_summary_md, "Önceki tam rapor")
+        self.assertEqual(window.summary_panel.last_plan_md, "Önceki plan")
 
 
 if __name__ == "__main__":

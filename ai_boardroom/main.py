@@ -8,7 +8,7 @@ from PyQt6.QtGui import QDesktopServices, QIcon
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QTextBrowser, QPushButton, QComboBox, QMessageBox, QTabWidget,
-    QFileDialog, QFrame, QMenu
+    QFileDialog, QFrame
 )
 
 from .config import load_config, save_config, SESSIONS_DIR, active_api_keys, PAID_PLAN_MODELS
@@ -22,7 +22,8 @@ from .session_service import (available_handoff_options, create_discussion_engin
 from .readable_report import load_session_state
 from .routing import DEFAULT_ROUTING
 from .ui.boardroom_ui import BoardroomPanel, EXAMPLE_PROJECT
-from .ui.history_ui import HistoryPanel, open_readable_html_report, save_readable_report
+from .ui.summary_ui import SummaryPanel
+from .ui.history_ui import HistoryPanel
 from .ui.settings_ui import (COLORS, PERSONA_TEMPLATES, PROVIDER_LABELS, PROVIDER_OPTIONS,
                              PersonaRow, SettingsPanel, configure_model_suggestions)
 from .ui.model_ui import ModelLibrary, ModelPicker
@@ -50,8 +51,6 @@ class MainWindow(QMainWindow):
         self.worker = None
         self.summary_worker = None
         self.session_dir = None
-        self.last_summary_md = ""
-        self.last_plan_md = ""
         self._summary_retry_failed = False
         self._persistent_error = ""
 
@@ -188,8 +187,10 @@ class MainWindow(QMainWindow):
         panel.session_location_label.setVisible(advanced and self.worker is not None)
         mode = getattr(self.worker, "session_status", "")
         panel.export_transcript_btn.setVisible(self.worker is not None and (advanced or mode == "save_failed"))
-        self.retry_summary_btn.setVisible(self.retry_summary_btn.isEnabled()
-                                          and (advanced or not self.last_plan_md or mode == "summary_failed"))
+        self.summary_panel.retry_summary_btn.setVisible(
+            self.summary_panel.retry_summary_btn.isEnabled()
+            and (advanced or not self.summary_panel.last_plan_md or mode == "summary_failed")
+        )
 
     def update_roster_preview(self):
         if self.tabs.currentWidget() is not self.boardroom_tab:
@@ -218,73 +219,15 @@ class MainWindow(QMainWindow):
         self.tabs.setTabToolTip(index, "Konuyu girin, katılımcı görüşlerini izleyin ve planı ne zaman isteyeceğinize karar verin.")
 
     def setup_summary_tab(self):
-        tab = QWidget()
-        self.plan_tab = tab
-        layout = QVBoxLayout(tab)
-        layout.setContentsMargins(14, 12, 14, 12)
-        title = QLabel("Uygulama görevi")
-        title.setObjectName("sectionTitle")
-        layout.addWidget(title)
-        self.plan_status_label = QLabel("Tartışma tamamlandığında önerilen adımlar burada gösterilir.")
-        self.plan_status_label.setObjectName("quiet")
-        self.plan_status_label.setWordWrap(True)
-        layout.addWidget(self.plan_status_label)
-        self.plan_review_label = QLabel("Bazı plan karşılıkları veya kullanıcı kararları inceleme bekliyor. Tam raporda Plan kontrol notları bölümünü açın.")
-        self.plan_review_label.setWordWrap(True)
-        self.plan_review_label.hide()
-        layout.addWidget(self.plan_review_label)
-
-        self.summary_view = QTextBrowser()
-        self.summary_view.setObjectName("readingView")
-        self.summary_view.document().setDocumentMargin(16)
-        layout.addWidget(self.summary_view)
-
-        btn_row = QHBoxLayout()
-        self.retry_summary_btn = QPushButton("Planı Yeniden Oluştur")
-        self.retry_summary_btn.setToolTip("Aynı tartışma kayıtlarıyla moderatöre yeni bir plan isteği gönderir.")
-        self.retry_summary_btn.setEnabled(False)
-        self.retry_summary_btn.clicked.connect(self.on_retry_summary)
-        btn_row.addWidget(self.retry_summary_btn)
-        self.full_report_btn = QPushButton("Tam Raporu Göster")
-        self.full_report_btn.setToolTip("Uygulama planı ile konuşma, müzakere ve API kayıtlarını içeren tam rapor arasında geçiş yapar.")
-        self.full_report_btn.setCheckable(True)
-        self.full_report_btn.setEnabled(False)
-        self.full_report_btn.toggled.connect(self.show_full_report)
-        btn_row.addWidget(self.full_report_btn)
-        btn_row.addStretch(1)
-        self.copy_task_btn = QPushButton("Uygulama Görevini Kopyala")
-        self.copy_task_btn.setToolTip("İşi üstlenecek kişi veya yapay zekâyla paylaşmak için yalnızca görev metnini kopyalar.")
-        self.copy_task_btn.setEnabled(False)
-        self.copy_task_btn.clicked.connect(self.on_copy_task)
-        btn_row.addWidget(self.copy_task_btn)
-        self.readable_report_btn = QPushButton("Okunabilir Rapor")
-        self.readable_report_btn.setAccessibleName("Okunabilir Rapor (İnsan Okuması)")
-        self.readable_report_btn.setToolTip("Oturumu insan gözüne uygun okunabilir düzende (HTML veya sade Markdown) tarayıcıda açar ya da kaydeder.")
-        self.readable_report_btn.setEnabled(False)
-        readable_menu = QMenu(self.readable_report_btn)
-        readable_menu.addAction("Tarayıcıda Aç (.html)", self.on_open_readable_html)
-        readable_menu.addAction("HTML Olarak Kaydet…", self.on_export_readable_html)
-        readable_menu.addAction("Okunabilir Özet Kaydet (.md)", self.on_export_readable_md)
-        self.readable_report_btn.setMenu(readable_menu)
-        btn_row.addWidget(self.readable_report_btn)
-        self.export_btn = QPushButton("Tam Raporu Kaydet")
-        self.export_btn.setToolTip("Planı ve tüm teknik oturum kayıtlarını (yapay zekâ/ajan kullanımına uygun) Markdown dosyasına kaydeder.")
-        self.export_btn.setEnabled(False)
-        self.export_btn.clicked.connect(self.on_export_md)
-        btn_row.addWidget(self.export_btn)
-        layout.addLayout(btn_row)
-
-        index = self.tabs.addTab(tab, "Uygulama Planı")
+        self.summary_panel = SummaryPanel(
+            lambda: (getattr(self, "session_dir", None), self._current_readable_state()),
+            open_url_getter=lambda: QDesktopServices.openUrl,
+            parent=self,
+        )
+        self.plan_tab = self.summary_panel
+        self.summary_panel.retry_summary_requested.connect(self.on_retry_summary)
+        index = self.tabs.addTab(self.summary_panel, "Uygulama Planı")
         self.tabs.setTabToolTip(index, "Uygulama planını ve tamamlanan oturumun tam raporunu inceleyin.")
-
-    def show_full_report(self, full):
-        self.summary_view.setMarkdown(self.last_summary_md if full or not self.last_plan_md else self.last_plan_md)
-        self.full_report_btn.setText("Plana Dön" if full else "Tam Raporu Göster")
-
-    def on_copy_task(self):
-        if self.copy_task_btn.isEnabled() and self.last_plan_md:
-            QApplication.clipboard().setText(self.last_plan_md)
-            self.plan_status_label.setText("Uygulama görevi panoya kopyalandı.")
 
     def setup_tracking_tab(self):
         tab = QWidget()
@@ -431,20 +374,6 @@ class MainWindow(QMainWindow):
         self.show_discussion_options(options)
         self.launch_discussion(worker)
 
-    def on_export_md(self):
-        if not self.last_summary_md:
-            return
-        file_path, _ = QFileDialog.getSaveFileName(
-            self, "Özeti Kaydet", "",
-            "Markdown Dosyaları (*.md);;Tüm Dosyalar (*)"
-        )
-        if file_path:
-            try:
-                with open(file_path, "w", encoding="utf-8") as f:
-                    f.write(self.last_summary_md)
-            except Exception:
-                pass
-
     def _current_readable_state(self):
         if getattr(self, "session_dir", None):
             saved = load_session_state(self.session_dir)
@@ -455,18 +384,6 @@ class MainWindow(QMainWindow):
             snap.setdefault("project", self.worker.project)
             return snap
         return None
-
-    def on_open_readable_html(self):
-        open_readable_html_report(self, getattr(self, "session_dir", None), self._current_readable_state(),
-                                  open_url=QDesktopServices.openUrl)
-
-    def on_export_readable_html(self):
-        name = self.session_dir.name if getattr(self, "session_dir", None) else "oturum"
-        save_readable_report(self, self._current_readable_state(), name, "html")
-
-    def on_export_readable_md(self):
-        name = self.session_dir.name if getattr(self, "session_dir", None) else "oturum"
-        save_readable_report(self, self._current_readable_state(), name, "md")
 
     def on_save_settings(self, show_message=True):
         self.collect_settings()
@@ -539,16 +456,7 @@ class MainWindow(QMainWindow):
         self.worker = worker
         self.recovery_banner.hide()
         panel.reset_for_session(worker)
-        self.last_summary_md = ""
-        self.last_plan_md = ""
-        self.plan_review_label.hide()
-        self.full_report_btn.setChecked(False)
-        self.full_report_btn.setEnabled(False)
-        self.copy_task_btn.setEnabled(False)
-        self.readable_report_btn.setEnabled(False)
-        self.export_btn.setEnabled(False)
-        self.summary_view.clear()
-        self.plan_status_label.setText("Katılımcılar görüşlerini paylaşıyor. Turlar tamamlandığında planı isteyebilirsiniz.")
+        self.summary_panel.reset_for_session()
         self.session_dir = worker.session_path
         self.activity_alert.hide()
         self._persistent_error = ""
@@ -562,7 +470,6 @@ class MainWindow(QMainWindow):
         self.worker.state_changed.connect(self.on_state_changed)
         self.worker.routing_event.connect(self.on_route_activity)
         panel.set_composer_enabled(True)
-        self.retry_summary_btn.setEnabled(False)
         panel.project_input.setReadOnly(True)
         self.history_panel.delete_history_btn.setEnabled(False)
         self.history_panel.resume_history_btn.setEnabled(False)
@@ -606,7 +513,7 @@ class MainWindow(QMainWindow):
             pending_questions = self.worker.unanswered_user_question_ids()
             status = (f"Kullanıcı soruları yanıt bekliyor ({', '.join(pending_questions)}). Ek tur açabilirsiniz."
                       if pending_questions else "Yanıtları inceleyin. Planı hazırlatabilir veya ek tur açabilirsiniz.")
-            self.plan_status_label.setText("Tartışma ekranında Planı Hazırla veya Ek Tur Aç ile devam edebilirsiniz.")
+            self.summary_panel.plan_status_label.setText("Tartışma ekranında Planı Hazırla veya Ek Tur Aç ile devam edebilirsiniz.")
         elif can_handoff:
             status = "Eksik yanıtları yeniden deneyebilir veya uygun bir modeli seçerek rolü devredebilirsiniz."
         elif missing:
@@ -633,7 +540,7 @@ class MainWindow(QMainWindow):
         role_increases, growth = output_retry_increases(
             worker, limit, provider, model,
             include_missing=panel.continue_btn.isEnabled(),
-            include_summary=self.retry_summary_btn.isEnabled(),
+            include_summary=self.summary_panel.retry_summary_btn.isEnabled(),
         )
         if panel.continue_btn.isEnabled() and worker.missing_round_roles():
             increases = [f"{name} · {before:,} → {after:,} token".replace(",", ".") for name, before, after in role_increases]
@@ -641,11 +548,7 @@ class MainWindow(QMainWindow):
             if increases:
                 panel.continue_btn.setToolTip("Yalnızca eksik roller çağrılır.\n" + "\n".join(increases))
                 panel.status_label.setText("Yanıt token sınırında kesildi. " + " · ".join(increases))
-        self.retry_summary_btn.setText("Tavanı Artır ve Planı Dene" if growth else "Planı Yeniden Oluştur")
-        self.retry_summary_btn.setToolTip(
-            f"Plan tavanı {growth[0]:,} → {growth[1]:,} token olur.".replace(",", ".") if growth else
-            "Aynı tartışma kayıtlarıyla moderatöre yeni bir plan isteği gönderir."
-        )
+        self.summary_panel.update_retry_label(growth)
 
     def available_model_handoffs(self):
         return available_handoff_options(self.worker, self.model_library.entries(), PROVIDER_OPTIONS)
@@ -705,7 +608,7 @@ class MainWindow(QMainWindow):
             panel.plan_actions.hide()
             panel.set_composer_enabled(False)
             self.update_classroom_controls()
-            self.plan_status_label.setText("Moderatör uygulama planını hazırlıyor.")
+            self.summary_panel.plan_status_label.setText("Moderatör uygulama planını hazırlıyor.")
             panel.activity_panel.begin("Moderatör isteği hazırlanıyor…", clear=False)
 
     def on_extra_round(self):
@@ -719,7 +622,7 @@ class MainWindow(QMainWindow):
             worker.set_output_limit(panel.output_limit_combo.currentData())
             if worker.request_extra_round(selected, instruction):
                 panel.plan_actions.hide()
-                self.plan_status_label.setText("Ek tur tamamlandığında planı isteyebilirsiniz.")
+                self.summary_panel.plan_status_label.setText("Ek tur tamamlandığında planı isteyebilirsiniz.")
                 panel.activity_panel.begin("Seçilen rollerin ek turu hazırlanıyor…", clear=False)
                 self.update_classroom_controls()
 
@@ -811,7 +714,7 @@ class MainWindow(QMainWindow):
         self.cancel_decision_btn.setEnabled(False)
         panel.project_input.setReadOnly(False)
         self.history_panel.delete_history_btn.setEnabled(True)
-        self.retry_summary_btn.setEnabled(bool(self.worker and
+        self.summary_panel.retry_summary_btn.setEnabled(bool(self.worker and
             self.worker.completed_rounds == self.worker.rounds and
             self.worker.session_status in ("completed", "summary_failed")))
         labels = {"stopped": "Durduruldu — eksik oturum; mesajlar korundu.",
@@ -821,16 +724,13 @@ class MainWindow(QMainWindow):
                   "save_failed": "Kayıt hatası — konuşmayı dışa aktarın."}
         if self.worker.session_status in labels:
             panel.status_label.setText(labels[self.worker.session_status])
-            self.plan_status_label.setText(labels[self.worker.session_status])
-            if not self.last_plan_md:
+            self.summary_panel.plan_status_label.setText(labels[self.worker.session_status])
+            if not self.summary_panel.last_plan_md:
                 state = self.worker.snapshot()
                 report = build_summary_report(self.worker.project, self.worker.transcript,
                     "Nihai uygulama planı oluşmadı. Kaydedilen konuşmalar aşağıda.", "—",
                     session_status=status, state=state)
-                self.last_plan_md = self.last_summary_md = report
-                self.summary_view.setMarkdown(report)
-                self.readable_report_btn.setEnabled(True)
-                self.export_btn.setEnabled(True)
+                self.summary_panel.show_incomplete_report(report)
         self.update_api_readiness()
         self.update_output_retry_labels()
         self.update_classroom_controls()
@@ -856,7 +756,7 @@ class MainWindow(QMainWindow):
         self.summary_worker.error.connect(self.on_summary_retry_error)
         self.summary_worker.finished.connect(self.on_summary_thread_finished)
         panel.start_btn.setEnabled(False)
-        self.retry_summary_btn.setEnabled(False)
+        self.summary_panel.retry_summary_btn.setEnabled(False)
         panel.stop_btn.setEnabled(True)
         self.history_panel.delete_history_btn.setEnabled(False)
         self.summary_worker.start()
@@ -904,16 +804,13 @@ class MainWindow(QMainWindow):
     def on_finished(self, summary, transcript, source_label):
         project = self.worker.project
         full_report = build_summary_report(project, transcript, summary, source_label, state=self.worker.snapshot())
-        self.last_summary_md = full_report
-        self.last_plan_md = extract_application_task(summary)
-        self.plan_review_label.setVisible(bool(extract_plan_review(summary)))
-        self.full_report_btn.setChecked(False)
-        self.full_report_btn.setEnabled(bool(self.last_plan_md))
-        self.copy_task_btn.setEnabled(bool(self.last_plan_md))
-        self.readable_report_btn.setEnabled(True)
-        self.export_btn.setEnabled(True)
-        self.show_full_report(False)
-        self.plan_status_label.setText(f"{self.worker.completed_rounds}/{self.worker.rounds} tur tamamlandı. Uygulamadan önce önerileri gözden geçirin.")
+        self.summary_panel.show_completed_report(
+            full_report,
+            extract_application_task(summary),
+            bool(extract_plan_review(summary)),
+            self.worker.completed_rounds,
+            self.worker.rounds,
+        )
         self.tabs.setCurrentWidget(self.plan_tab)
         self.boardroom_panel.status_label.setText("Rapor hazır — insan incelemesi gerekli.")
 

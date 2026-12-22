@@ -156,7 +156,7 @@ def main():
                 window.on_worker_finished()
                 assert window.activity_alert.isVisible() and window.activity_alert_label.text() == error
                 assert "gönderilemedi" in board.activity_panel.title.text()
-                assert error in window.summary_view.toPlainText() and window.export_btn.isEnabled()
+                assert error in window.summary_panel.summary_view.toPlainText() and window.summary_panel.export_btn.isEnabled()
                 window.history_panel.history_list.setCurrentRow(0)
                 history = window.history_panel.history_view.toPlainText()
                 assert "Eksik · Hata oluştu" in history and error in history
@@ -331,7 +331,8 @@ def main():
                     else:
                         board.plan_format_input.setText("Tek paragraf")
                         board.prepare_plan_btn.click()
-            if phase[0] == "discussion" and window.worker and not window._busy() and window.retry_summary_btn.isEnabled():
+            summary_panel = window.summary_panel
+            if phase[0] == "discussion" and window.worker and not window._busy() and summary_panel.retry_summary_btn.isEnabled():
                 if (window.worker.session_status != "completed" or len(window.worker.transcript) != 12
                         or not recovery_clicked or not window.worker.round_failures[0]["recovered_by"]
                         or not window.worker.model_handoffs
@@ -346,22 +347,22 @@ def main():
                 assert any(q["from"] == "Sen" and q["answer"] == "Yerel SQLite kullanılabilir."
                            for q in window.worker.questions)
                 assert window.worker.plan_detail == "detailed"
-                assert "Plan ayrıntısı:** Ayrıntılı" in window.last_summary_md
+                assert "Plan ayrıntısı:** Ayrıntılı" in summary_panel.last_summary_md
                 assert window.worker.round_extensions[0]["participants"] == ["Eleştirmen"]
-                assert "Tek paragraf" in window.last_summary_md and "Odaklı ek değerlendirme" in window.last_summary_md
+                assert "Tek paragraf" in summary_panel.last_summary_md and "Odaklı ek değerlendirme" in summary_panel.last_summary_md
                 assert window.tabs.currentWidget() is window.plan_tab
-                assert window.plan_review_label.isVisible()
-                plan_text = window.summary_view.toPlainText()
+                assert summary_panel.plan_review_label.isVisible()
+                plan_text = summary_panel.summary_view.toPlainText()
                 assert "Çevrimdışı demo" in plan_text and "API kullanımı ve model değişimleri" not in plan_text
                 assert "Üzerinde uzlaşılan konular" not in plan_text and "Sistem doğrulaması" not in plan_text
-                assert window.copy_task_btn.isEnabled()
-                window.full_report_btn.click()
-                assert "API kullanımı ve model değişimleri" in window.summary_view.toPlainText()
-                window.copy_task_btn.click()
-                assert QApplication.clipboard().text() == window.last_plan_md
-                assert "Uygulama görevi panoya kopyalandı." in window.plan_status_label.text()
-                window.full_report_btn.click()
-                assert window.summary_view.toPlainText() == plan_text
+                assert summary_panel.copy_task_btn.isEnabled()
+                summary_panel.full_report_btn.click()
+                assert "API kullanımı ve model değişimleri" in summary_panel.summary_view.toPlainText()
+                summary_panel.copy_task_btn.click()
+                assert QApplication.clipboard().text() == summary_panel.last_plan_md
+                assert "Uygulama görevi panoya kopyalandı." in summary_panel.plan_status_label.text()
+                summary_panel.full_report_btn.click()
+                assert summary_panel.summary_view.toPlainText() == plan_text
                 if not all(text in window.tracking_view.toPlainText() for text in ("SQLite", "Çevrimdışı kullanım gerekli.", "Yanıt bekliyor")):
                     errors.append("Tracking view missing data")
                     app.exit(1)
@@ -400,9 +401,9 @@ def main():
                 history = window.history_panel.history_view.toPlainText()
                 assert "Uygulama Planı" in history and "Sorularınız ve yanıtlar" in history
                 assert "API Kullanımı" not in history and "Takip uyarıları" not in history
-                assert window.history_panel.history_views.task == window.last_plan_md
+                assert window.history_panel.history_views.task == summary_panel.last_plan_md
                 window.history_panel.copy_history_task_btn.click()
-                assert QApplication.clipboard().text() == window.last_plan_md
+                assert QApplication.clipboard().text() == summary_panel.last_plan_md
                 for index, name in enumerate(("Özet ve Plan", "Tartışma", "Teknik Kayıtlar")):
                     window.history_panel.history_modes.setCurrentIndex(index)
                     document = window.history_panel.history_print_document()
@@ -423,8 +424,8 @@ def main():
                     return
                 phase[0] = "summary"
                 window.on_retry_summary()
-            elif phase[0] == "summary" and not window._busy() and window.retry_summary_btn.isEnabled():
-                if window.worker.session_status != "completed" or not window.last_summary_md:
+            elif phase[0] == "summary" and not window._busy() and summary_panel.retry_summary_btn.isEnabled():
+                if window.worker.session_status != "completed" or not summary_panel.last_summary_md:
                     errors.append("Summary retry failed")
                     app.exit(1)
                     return
