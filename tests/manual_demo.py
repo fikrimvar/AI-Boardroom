@@ -39,6 +39,7 @@ def prepare_offline(ui, orchestrator, session_log, config, cfg, sessions, simula
     """Patch every network/catalog boundary in this separate demo process."""
     from ai_boardroom import routing
     from ai_boardroom import account_ui
+    from ai_boardroom import model_catalog
     account_ui.fetch_account = lambda key, management_key="": {
         "quota": {"used": 12, "limit": 50, "remaining": 38}, "credit_remaining": "9.25",
         "checked_at": "ÇEVRİMDIŞI DEMO", "credit_source": "SAHTE HESAP"}
@@ -55,6 +56,14 @@ def prepare_offline(ui, orchestrator, session_log, config, cfg, sessions, simula
     cfg["summary_provider"], cfg["summary_model"] = "openrouter", identifiers[0]
     for index, persona in enumerate(cfg["personas"]):
         persona.update(provider="openrouter", model=identifiers[index % len(identifiers)])
+    profile_root = sessions.parent if sessions.name == "sessions" else sessions
+    config.CONFIG_DIR = profile_root
+    config.CONFIG_FILE = profile_root / "config.json"
+    config.SESSIONS_DIR = sessions
+    model_catalog.CATALOG_FILE = profile_root / "openrouter_models.json"
+    model_catalog.fetch_catalog = lambda: deepcopy(data)
+    model_catalog.cached_catalog = lambda: deepcopy(data)
+    model_catalog.save_catalog = lambda value: None
     ui.load_config = lambda: cfg
     ui.save_config = lambda value: None
     ui.SESSIONS_DIR = session_log.SESSIONS_DIR = sessions

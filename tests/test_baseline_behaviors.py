@@ -1,0 +1,228 @@
+"""Stage 1 baseline behavior & profile-isolation tests for UI startup, recovery, and summary retry."""
+from copy import deepcopy
+import os
+from pathlib import Path
+import queue
+import tempfile
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PyQt6.QtWidgets import QApplication, QMessageBox
+
+from ai_boardroom import account_ui, config, main as ui, model_catalog, model_ui, orchestrator, routing, session_log
+
+
+def _sample_catalog():
+    models = [
+        {"provider": "openrouter", "id": mid, "name": mid, "tier": "free",
+         "pricing": {"prompt": "0", "completion": "0"}, "source": "catalog"}
+        for mid in config.OPENROUTER_MODELS
+    ]
+    models.extend(
+        {"provider": "openrouter", "id": mid, "name": mid, "tier": "paid",
+         "pricing": {"prompt": "0.000001", "completion": "0.000002"}, "source": "catalog"}
+        for mid in sorted(config.PAID_PLAN_MODELS)
+    )
+    return {"checked_at": "TEST", "models": models}
+
+
+class BaselineBehaviorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="boardroom-baseline-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.sessions = self.root / "sessions"
+        self.sessions.mkdir()
+        self.cfg = deepcopy(config.DEFAULT_CONFIG)
+        self.cfg["catalog_auto_refresh"] = False
+        self.cfg["api_keys"]["openrouter"] = "offline-free-key"
+        self.cfg["paid_api_keys"] = {p: "" for p in self.cfg["api_keys"]}
+        self.cfg["routing"] = deepcopy(routing.DEFAULT_ROUTING)
+        self.cfg["custom_models"] = []
+        self.catalog = _sample_catalog()
+        self.saved_configs = []
+        self.warnings = []
+        self.criticals = []
+
+        self.patches = [
+            patch.object(config, "CONFIG_DIR", self.root),
+            patch.object(config, "CONFIG_FILE", self.root / "config.json"),
+            patch.object(config, "SESSIONS_DIR", self.sessions),
+            patch.object(session_log, "SESSIONS_DIR", self.sessions),
+            patch.object(ui, "SESSIONS_DIR", self.sessions),
+            patch.object(model_catalog, "CATALOG_FILE", self.root / "openrouter_models.json"),
+            patch.object(model_catalog, "fetch_catalog", side_effect=AssertionError("Network forbidden")),
+            patch.object(model_catalog, "cached_catalog", side_effect=lambda: deepcopy(self.catalog)),
+            patch.object(model_ui, "cached_catalog", side_effect=lambda: deepcopy(self.catalog)),
+            patch.object(model_ui, "fetch_catalog", side_effect=AssertionError("Network forbidden")),
+            patch.object(routing, "fetch_catalog", side_effect=AssertionError("Network forbidden")),
+            patch.object(routing, "fetch_free_quota", side_effect=AssertionError("Network forbidden")),
+            patch.object(account_ui, "fetch_account", side_effect=AssertionError("Network forbidden")),
+            patch.object(orchestrator.DiscussionWorker, "_raw_call", side_effect=AssertionError("Network forbidden")),
+            patch.object(ui, "load_config", side_effect=lambda: deepcopy(self.cfg)),
+            patch.object(ui, "save_config", side_effect=lambda data: self.saved_configs.append(deepcopy(data))),
+            patch.object(QMessageBox, "warning", side_effect=lambda *args: (self.warnings.append(args[1:3]) or QMessageBox.StandardButton.Ok)),
+            patch.object(QMessageBox, "critical", side_effect=lambda *args: (self.criticals.append(args[1:3]) or QMessageBox.StandardButton.Ok)),
+            patch.object(QMessageBox, "information", return_value=QMessageBox.StandardButton.Ok),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def make_window(self):
+        window = ui.MainWindow()
+        self.addCleanup(window.close)
+        self.addCleanup(window.account_panel.timer.stop)
+        return window
+
+    def test_startup_validation_blocks_empty_topic_duplicate_or_reserved_names(self):
+        window = self.make_window()
+        window.project_input.setPlainText("   ")
+        window.on_start()
+        self.assertIsNone(window.worker)
+        self.assertEqual(self.warnings[-1][0], "Eksik bilgi")
+
+        window.project_input.setPlainText("Geçerli bir konu")
+        window.persona_rows[0].name_input.setText("Mimar")
+        window.persona_rows[1].name_input.setText("mimar")
+        window.on_start()
+        self.assertIsNone(window.worker)
+        self.assertEqual(self.warnings[-1][0], "Katılımcılar")
+
+        window.persona_rows[1].name_input.setText("Sen")
+        window.on_start()
+        self.assertIsNone(window.worker)
+        self.assertEqual(self.warnings[-1][0], "Katılımcılar")
+
+    def test_startup_validation_enforces_layer_permissions_keys_and_paid_plan_scope(self):
+        window = self.make_window()
+        window.project_input.setPlainText("Katman doğrulaması")
+
+        # Free mode with non-OpenRouter provider must fail and open settings.
+        window.persona_rows[0].provider_combo.setCurrentIndex(ui.PROVIDER_OPTIONS.index("openai"))
+        window.on_start()
+        self.assertIsNone(window.worker)
+        self.assertEqual(self.warnings[-1][0], "Ücretsiz katman")
+        self.assertIs(window.tabs.currentWidget(), window.settings_tab)
+
+        # Free mode with missing key must fail.
+        window.persona_rows[0].provider_combo.setCurrentIndex(ui.PROVIDER_OPTIONS.index("openrouter"))
+        window.key_inputs["openrouter"].setText("")
+        window.on_start()
+        self.assertIsNone(window.worker)
+        self.assertEqual(self.warnings[-1][0], "API anahtarı")
+
+        # Paid mode without explicit permission must fail even when key is present.
+        window.usage_mode_combo.setCurrentIndex(window.usage_mode_combo.findData("paid"))
+        window.paid_key_inputs["openrouter"].setText("paid-key")
+        window.allow_paid_check.setChecked(False)
+        window.on_start()
+        self.assertIsNone(window.worker)
+        self.assertEqual(self.warnings[-1][0], "Ücretli katman kapalı")
+
+        # Paid plan scope rejects unapproved model IDs.
+        window.paid_plan_only = True
+        window.allow_paid_check.setChecked(True)
+        window.persona_rows[0].model_input.setText("unapproved/model")
+        window.on_start()
+        self.assertIsNone(window.worker)
+        self.assertEqual(self.warnings[-1][0], "Model seçimi")
+
+    def test_settings_save_failure_blocks_start_and_reports_critical_error(self):
+        window = self.make_window()
+        window.project_input.setPlainText("Kayıt hatası testi")
+        with patch.object(ui, "save_config", side_effect=OSError("disk full")):
+            self.assertFalse(window.on_save_settings())
+            self.assertEqual(self.criticals[-1][0], "Ayarlar")
+            window.on_start()
+            self.assertIsNone(window.worker)
+
+    def test_recovery_candidate_selection_skips_completed_and_already_resumed_sessions(self):
+        participants = [{"name": "Mimar", "role": "Test", "provider": "openrouter", "model": config.OPENROUTER_MODELS[0]}]
+        base = {
+            "schema_version": 2, "participants": participants, "rounds": 2, "completed_rounds": 1,
+            "usage_mode": "free", "summary": "",
+        }
+        # 1) Oldest incomplete session (already resumed by #2) -> should NOT be offered.
+        s1 = self.sessions / "20261201_100000_ilk"
+        s1.mkdir()
+        session_log.save_transcript_json(s1, "İlk yarım oturum", [], **{**base, "status": "stopped", "timestamp": "2026-12-01T10:00:00"})
+
+        # 2) Resumed from s1 and completed -> should NOT be offered, and marks s1 as resumed.
+        s2 = self.sessions / "20261201_110000_ikinci"
+        s2.mkdir()
+        session_log.save_transcript_json(s2, "İlk oturum tamamlandı", [], **{
+            **base, "status": "completed", "completed_rounds": 2, "summary": "Plan",
+            "resumed_from": s1.name, "timestamp": "2026-12-01T11:00:00",
+        })
+
+        # 3) Active resumable candidate (latest non-resumed).
+        s3 = self.sessions / "20261201_120000_ucuncu"
+        s3.mkdir()
+        session_log.save_transcript_json(s3, "Kurtarılacak oturum", [], **{
+            **base, "status": "round_incomplete", "timestamp": "2026-12-01T12:00:00",
+        })
+
+        window = self.make_window()
+        self.assertEqual(window.startup_resume_source, s3.name)
+        self.assertFalse(window.recovery_banner.isHidden())
+        self.assertIn("Kurtarılacak oturum", window.recovery_label.text())
+
+        # Once s3 is also superseded by a completed resumed session, no banner should appear.
+        s4 = self.sessions / "20261201_130000_dorduncu"
+        s4.mkdir()
+        session_log.save_transcript_json(s4, "Son tamamlanan", [], **{
+            **base, "status": "completed", "completed_rounds": 2, "summary": "Plan",
+            "resumed_from": s3.name, "timestamp": "2026-12-01T13:00:00",
+        })
+        window.load_history_list(offer_recovery=True)
+        self.assertIsNone(window.startup_resume_source)
+        self.assertTrue(window.recovery_banner.isHidden())
+
+    def test_summary_retry_guards_layer_permission_and_preserves_report_on_error(self):
+        window = self.make_window()
+        worker = orchestrator.DiscussionWorker(
+            "Konu", [{"name": "Mimar", "role": "Test", "provider": "openrouter", "model": config.OPENROUTER_MODELS[0]}],
+            1, {"openrouter": "offline-free-key"}, queue.Queue(),
+            summary_provider="openrouter", summary_model=config.OPENROUTER_MODELS[0],
+            session_path=self.sessions / "retry-test",
+            routing_config={**deepcopy(routing.DEFAULT_ROUTING), "mode": "free"},
+        )
+        worker.session_path.mkdir()
+        worker.completed_rounds = 1
+        worker.session_status = "completed"
+        worker.summary_text = "Önceki özet"
+        window.worker = worker
+        window.last_summary_md = "Önceki tam rapor"
+        window.last_plan_md = "Önceki plan"
+
+        # Layer mismatch must block retry.
+        window.usage_mode_combo.setCurrentIndex(window.usage_mode_combo.findData("paid"))
+        window.allow_paid_check.setChecked(True)
+        window.on_retry_summary()
+        self.assertIsNone(window.summary_worker)
+        self.assertEqual(self.warnings[-1][0], "Katman değişti")
+
+        # Paid session without paid_enabled must block retry.
+        worker.routing_config["mode"] = "paid"
+        window.allow_paid_check.setChecked(False)
+        window.on_retry_summary()
+        self.assertIsNone(window.summary_worker)
+        self.assertEqual(self.warnings[-1][0], "Ücretli katman")
+
+        # Save error during on_summary_rebuilt keeps previous rendered report intact.
+        with patch.object(worker, "save_summary_result", side_effect=OSError("disk")):
+            window.on_summary_rebuilt("Yeni özet", "Test")
+        self.assertTrue(window._summary_retry_failed)
+        self.assertEqual(window.last_summary_md, "Önceki tam rapor")
+        self.assertEqual(window.last_plan_md, "Önceki plan")
+
+
+if __name__ == "__main__":
+    unittest.main()
