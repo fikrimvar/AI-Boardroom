@@ -1001,6 +1001,35 @@ class BoardroomTests(unittest.TestCase):
         self.assertIn("Bakım bütçesi?", report)
         self.assertIn("İptal edilen öneriler", report)
 
+    def test_explicit_worker_methods_and_save_summary_rollback_on_disk_error(self):
+        self.assertFalse(self.worker.is_stopping())
+        self.assertFalse(self.worker.has_pending_user_messages())
+        self.worker.submit_user_message("Özel not")
+        self.assertTrue(self.worker.has_pending_user_messages())
+        self.worker.set_output_limit(16000)
+        self.assertEqual(self.worker.discussion_options["output_limit"], 16000)
+        self.worker.set_output_limit(999999)
+        self.assertEqual(self.worker.discussion_options["output_limit"], 0)
+        exported = self.worker.export_snapshot()
+        self.assertEqual(exported["project"], "Test")
+        self.assertEqual(len(exported["transcript"]), 1)
+        self.assertEqual(exported["state"]["status"], self.worker.session_status)
+        self.worker.stop()
+        self.assertTrue(self.worker.is_stopping())
+        self.worker.prepare_summary_retry({"openai": "new-key"}, {"mode": "paid", "paid_enabled": True}, output_limit=8000)
+        self.assertFalse(self.worker.is_stopping())
+        self.assertEqual(self.worker.api_keys["openai"], "new-key")
+        self.assertEqual(self.worker.discussion_options["output_limit"], 8000)
+        self.worker.summary_text = "önceki özet"
+        self.worker.summary_source = "önceki kaynak"
+        self.worker.session_status = "completed"
+        with patch("ai_boardroom.orchestrator.save_transcript_json", side_effect=OSError("disk")):
+            with self.assertRaises(OSError):
+                self.worker.save_summary_result("yeni özet", "yeni kaynak")
+        self.assertEqual(self.worker.summary_text, "önceki özet")
+        self.assertEqual(self.worker.summary_source, "önceki kaynak")
+        self.assertEqual(self.worker.session_status, "completed")
+
 
 if __name__ == "__main__":
     unittest.main()

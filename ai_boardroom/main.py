@@ -29,7 +29,7 @@ from .session_log import (new_session_dir, build_summary_report, build_tracking_
                           load_history_views, extract_plan_review)
 from .readable_report import (build_readable_html, build_readable_markdown,
                               load_session_state, write_readable_html)
-from .routing import DEFAULT_ROUTING, RoutePolicy
+from .routing import DEFAULT_ROUTING
 from .model_ui import ModelLibrary, ModelPicker
 from .activity_ui import ActivityPanel
 from .account_ui import AccountPanel
@@ -1713,15 +1713,15 @@ class MainWindow(QMainWindow):
         if not file_path:
             return
         try:
-            with self.worker._lock:
-                state = self.worker.snapshot()
-                if file_path.lower().endswith(".json"):
-                    content = json.dumps({"project": self.worker.project,
-                                          "transcript": self.worker.transcript, **state}, ensure_ascii=False, indent=2)
-                else:
-                    content = build_summary_report(self.worker.project, self.worker.transcript,
-                        self.worker.summary_text or "Nihai rapor oluşturulmadı.",
-                        self.worker.summary_source or "—", session_status=self.worker.session_status, state=state)
+            exported = self.worker.export_snapshot()
+            state = exported["state"]
+            if file_path.lower().endswith(".json"):
+                content = json.dumps({"project": exported["project"],
+                                      "transcript": exported["transcript"], **state}, ensure_ascii=False, indent=2)
+            else:
+                content = build_summary_report(exported["project"], exported["transcript"],
+                    exported["summary_text"] or "Nihai rapor oluşturulmadı.",
+                    exported["summary_source"] or "—", session_status=exported["session_status"], state=state)
             with open(file_path, "w", encoding="utf-8") as stream:
                 stream.write(content)
         except Exception:
@@ -1846,7 +1846,7 @@ class MainWindow(QMainWindow):
         awaiting_plan = bool(self.worker and self.worker.session_status == "awaiting_plan")
         focus_plan = (awaiting_plan and self.tabs.currentWidget() is self.boardroom_tab
                       and self.focusWidget() in (None, self.continue_btn, self.stop_btn))
-        if self.worker and self.worker._stop_event.is_set():
+        if self.worker and self.worker.is_stopping():
             self.continue_btn.setEnabled(False)
             self.plan_actions.hide()
             self.update_classroom_controls()
@@ -1957,7 +1957,7 @@ class MainWindow(QMainWindow):
         buttons = picker.findChild(QDialogButtonBox)
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Seçilen Modeli Dene")
         if picker.exec() == QDialog.DialogCode.Accepted and picker.selected:
-            worker.discussion_options["output_limit"] = self.output_limit_combo.currentData()
+            worker.set_output_limit(self.output_limit_combo.currentData())
             if worker.request_handoff(speaker, picker.selected):
                 self.activity_panel.begin(f"{speaker} için seçilen model deneniyor…", clear=False)
                 self.continue_btn.setEnabled(False)
@@ -1975,7 +1975,7 @@ class MainWindow(QMainWindow):
         self.continue_btn.setEnabled(False)
         self.handoff_btn.hide()
         if self.worker:
-            self.worker.discussion_options["output_limit"] = self.output_limit_combo.currentData()
+            self.worker.set_output_limit(self.output_limit_combo.currentData())
             self.worker.resume()
         self.update_classroom_controls()
 
@@ -1983,7 +1983,7 @@ class MainWindow(QMainWindow):
         worker = self.worker
         if not worker or worker.session_status != "awaiting_plan":
             return
-        if not worker.pending_user_msgs.empty():
+        if worker.has_pending_user_messages():
             self.status_label.setText("Son müdahaleniz henüz değerlendirilmedi. Ek Tur Aç ile ilgili rollere iletin.")
             return
         pending_questions = worker.unanswered_user_question_ids()
@@ -1996,7 +1996,7 @@ class MainWindow(QMainWindow):
             )
             if reply != QMessageBox.StandardButton.Yes:
                 return
-        worker.discussion_options["output_limit"] = self.output_limit_combo.currentData()
+        worker.set_output_limit(self.output_limit_combo.currentData())
         if worker.request_plan(self.plan_format_input.text(), allow_unanswered_questions=bool(pending_questions)):
             self.plan_actions.hide()
             self.send_btn.setEnabled(False)
@@ -2038,7 +2038,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(buttons)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             selected = [name for name, role in roles.items() if role.isChecked()]
-            worker.discussion_options["output_limit"] = self.output_limit_combo.currentData()
+            worker.set_output_limit(self.output_limit_combo.currentData())
             if worker.request_extra_round(selected, instruction.text()):
                 self.plan_actions.hide()
                 self.plan_status_label.setText("Ek tur tamamlandığında planı isteyebilirsiniz.")
@@ -2178,12 +2178,9 @@ class MainWindow(QMainWindow):
         if self.cfg["routing"]["mode"] == "paid" and not self.cfg["routing"]["paid_enabled"]:
             QMessageBox.warning(self, "Ücretli katman", "Ücretli çağrı izni kapalı.")
             return
-        self.worker.api_keys = active_api_keys(self.cfg)
-        self.worker.route_policy = RoutePolicy(deepcopy(self.cfg["routing"]))
-        self.worker.routing_config = self.worker.route_policy.config
-        self.worker.discussion_options["output_limit"] = self.output_limit_combo.currentData()
+        self.worker.prepare_summary_retry(active_api_keys(self.cfg), self.cfg["routing"],
+                                          output_limit=self.output_limit_combo.currentData())
         self.status_label.setText("Özet arka planda yeniden oluşturuluyor...")
-        self.worker._stop_event.clear()
         self._persistent_error = ""
         self.activity_panel.begin("Özet modeli ve yedekler kontrol ediliyor...", clear=False)
         self.show_activity_alert("Özet yeniden oluşturuluyor. Canlı durumu izleyebilir veya API günlüğünü açabilirsiniz.", "info")

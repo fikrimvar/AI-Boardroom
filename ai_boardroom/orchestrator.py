@@ -241,6 +241,38 @@ class DiscussionWorker(QThread):
                 "role_models": self.role_models, "free_quota": self.free_quota,
             })
 
+    def export_snapshot(self):
+        with self._lock:
+            return {
+                "project": self.project,
+                "transcript": deepcopy(self.transcript),
+                "summary_text": self.summary_text,
+                "summary_source": self.summary_source,
+                "session_status": self.session_status,
+                "state": self.snapshot(),
+            }
+
+    def is_stopping(self):
+        return self._stop_event.is_set()
+
+    def has_pending_user_messages(self):
+        with self._lock:
+            return not self.pending_user_msgs.empty()
+
+    def set_output_limit(self, limit):
+        with self._lock:
+            normalized = normalize_plan_options({**self.discussion_options, "output_limit": limit})
+            self.discussion_options["output_limit"] = normalized["output_limit"]
+
+    def prepare_summary_retry(self, api_keys, routing_config, output_limit=None):
+        with self._lock:
+            self.api_keys = dict(api_keys)
+            self.route_policy = RoutePolicy(deepcopy(routing_config))
+            self.routing_config = self.route_policy.config
+            if output_limit is not None:
+                self.set_output_limit(output_limit)
+            self._stop_event.clear()
+
     def checkpoint(self):
         with self._lock:
             state = self.snapshot()
@@ -617,15 +649,21 @@ class DiscussionWorker(QThread):
         self.is_paused = False
 
     def save_summary_result(self, summary, source):
-        self.summary_text, self.summary_source = summary, source
-        self.session_status = "completed"
-        self.last_error = ""
-        self.checkpoint()
-        if self.session_path:
+        with self._lock:
+            previous = (self.summary_text, self.summary_source, self.session_status, self.last_error)
+            self.summary_text, self.summary_source = summary, source
+            self.session_status = "completed"
+            self.last_error = ""
             try:
-                save_summary_md(self.session_path, self.project, self.transcript, summary, source, state=self.snapshot())
-            except OSError:
-                self.status.emit("Plan oturum kaydına yazıldı. Markdown dosyası oluşturulamadı.")
+                self.checkpoint()
+            except Exception:
+                self.summary_text, self.summary_source, self.session_status, self.last_error = previous
+                raise
+            if self.session_path:
+                try:
+                    save_summary_md(self.session_path, self.project, self.transcript, summary, source, state=self.snapshot())
+                except OSError:
+                    self.status.emit("Plan oturum kaydına yazıldı. Markdown dosyası oluşturulamadı.")
 
     def generate_summary_only(self, provider=None, model=None):
         if self.completed_rounds != self.rounds or self.session_status == "review_required":
