@@ -674,7 +674,6 @@ class DiscussionEngine:
             return True
 
     def stop(self):
-        self.is_running = False
         self.accepting_messages = False
         self._stop_event.set()
         self.is_paused = False

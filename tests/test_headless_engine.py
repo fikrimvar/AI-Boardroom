@@ -497,6 +497,58 @@ class HeadlessEngineAndWorkerTests(unittest.TestCase):
                 self.assertIn("demo/free-a:free", source)
             self.assertGreaterEqual(len(loader_calls), 2)
 
+    def test_stop_request_keeps_is_running_true_until_active_operation_exits(self):
+        import threading
+        from ai_boardroom.orchestrator import DiscussionEngine
+        from ai_boardroom.routing import RequestPacer
+
+        with tempfile.TemporaryDirectory(prefix="boardroom-o2-stop-") as tmp:
+            session_dir = Path(tmp)
+            entered = threading.Event()
+            release = threading.Event()
+
+            def runner(**req):
+                entered.set()
+                release.wait(5)
+                return {"text": "Geç yanıt.\n---META---\nGÖRÜŞ: Test | Geç | Gerekçe",
+                        "actual_model": req["model"], "cost": 0, "finish_reason": "stop"}
+
+            clock = [1000.0]
+            engine = DiscussionEngine(
+                "Ö2 durdurma çalışma durumu testi",
+                [{"name": "Mimar", "role": "Test", "provider": "openai", "model": "fake-a"}],
+                1, {"openai": "fake-key"},
+                summary_provider="openai", summary_model="fake-a",
+                session_path=session_dir,
+                routing_config={"mode": "paid", "paid_enabled": True, "automatic_fallback": False,
+                                "max_retries": 0, "paid_interval_seconds": 0, "backoff_seconds": 0},
+                pacer=RequestPacer(clock=lambda: clock[0]),
+                request_runner=runner,
+            )
+            self.assertFalse(engine.is_running)
+            self.assertFalse(engine.is_stopping())
+
+            thread = threading.Thread(target=engine.run)
+            thread.start()
+            self.assertTrue(entered.wait(5))
+            self.assertTrue(engine.is_running)
+            self.assertFalse(engine.is_stopping())
+
+            # Request stop while the provider call has NOT returned yet.
+            engine.stop()
+            self.assertTrue(engine.is_stopping())
+            self.assertTrue(thread.is_alive())
+            self.assertTrue(engine.is_running, "is_running must remain True until the active operation actually exits")
+            with self.assertRaises(RuntimeError):
+                engine.run()
+
+            release.set()
+            thread.join(5)
+            self.assertFalse(thread.is_alive())
+            self.assertFalse(engine.is_running)
+            self.assertTrue(engine.is_stopping())
+            self.assertEqual(engine.session_status, "stopped")
+
 
 if __name__ == "__main__":
     unittest.main()
