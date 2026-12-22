@@ -85,6 +85,20 @@ def _terminal_output(message):
             return f"[Olay {event}] {data['message']}"
         if event == "routing":
             return f"[Olay routing] {data['event']} {data.get('model', '')}".rstrip()
+        if event == "chair_requested":
+            agent = data.get("agent", "?")
+            chair_request_id = data.get("chair_request_id", "?")
+            return (f"[Olay chair_requested] Harici başkan ({agent}) için plan bekleniyor "
+                    f"(chair_request_id={chair_request_id}). "
+                    "Tam prompt için status, teslim için submit_chair_plan kullanın.")
+        if event == "participant_requested":
+            agent = data.get("agent", "?")
+            speaker = data.get("speaker", "?")
+            rnd = data.get("round", "?")
+            req_id = data.get("participant_request_id", "?")
+            return (f"[Olay participant_requested] Tur {rnd} · {speaker} ({agent}) için yanıt bekleniyor "
+                    f"(participant_request_id={req_id}). "
+                    "Tam prompt için status, teslim için submit_participant_response kullanın.")
         if event == "finished":
             return f"[Olay finished] Plan hazır ({data['source']}). export komutuyla alın."
         return f"[Olay {event}] {json.dumps(data, ensure_ascii=False)}"

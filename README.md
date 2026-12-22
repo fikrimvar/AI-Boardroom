@@ -149,13 +149,15 @@ Komutları aynı terminal oturumunda, tartışma sürerken verebilirsiniz.
 | Komut | İşlem |
 | --- | --- |
 | `help` / `participants` | Komutları veya mevcut kadro seçimini gösterir. |
-| `participants {"participants":[...],"chair":{...}}` | Sonraki tartışma için katılımcı ve başkan seçer. Katılımcıda `name`, `role`, `provider`, `model`; başkanda `provider`, `model` bulunur. |
+| `participants {"participants":[...],"chair":{...}}` | Sonraki tartışma için katılımcı ve başkan seçer. API katılımcısında `name`, `role`, `provider`, `model`; harici katılımcıda `name`, `role`, `kind: "external"`, `agent` (`"codex"` veya `"antigravity"`) ve isteğe bağlı `model`, `reasoning_effort` bulunur. Harici başkan için `{"kind":"external","agent":"codex"}` veya `antigravity` seçilebilir. |
 | `start Proje açıklaması` | Yerel ayarlardaki kadro ve tur sayısıyla başlar. JSON parametreleriyle `project`, `participants`, `chair`, `rounds`, `mode` ve `allow_paid` de verilebilir. |
-| `status` | Tur, oturum durumu, soru ve kullanım kayıtlarını gösterir. |
+| `status` | Tur, oturum durumu, bekleyen harici istekler, soru ve kullanım kayıtlarını gösterir. |
 | `message Bir not` / `question Bir soru?` / `objection Bir itiraz` | Kullanıcı müdahalesi ekler. |
 | `continue` | Duraklatılmış tartışmada sonraki tura geçer veya eksik turu sürdürür. |
 | `extra_round {"participants":["Mimar"],"instruction":"Soruyu yanıtla"}` | Plan bekleme aşamasında ek tur açar. |
-| `approve Kısa tut` | Nihai planı açıkça onaylar. Yanıtsız sorulara ayrıca izin vermek için `approve {"allow_unanswered_questions":true}` kullanılabilir. |
+| `approve Kısa tut` | Planın hazırlanmasına açıkça izin verir. Yanıtsız sorulara ayrıca izin vermek için `approve {"allow_unanswered_questions":true}` kullanılabilir. |
+| `submit_participant_response {"session_id":"...","participant_request_id":"...","text":"..."}` | Bekleyen harici katılımcı isteğine görüş teslim eder (`prompt_digest`, `model`, `reasoning_effort` isteğe bağlıdır). |
+| `submit_chair_plan {"session_id":"...","chair_request_id":"...","text":"..."}` | Bekleyen harici başkan isteğine uygulama planını teslim eder. |
 | `stop` | Aktif tartışmayı durdurur. |
 | `export json` / `export md` | Oturum sonucunu JSON veya Markdown verir. JSON parametrelerinde `session_id` ile eski kayıt seçilebilir. |
 | `history` | Kayıtlı oturumları listeler. |
@@ -182,6 +184,25 @@ Her UTF-8 giriş satırı, benzersiz bir metin `id` değeri, `command` adı ve i
 ```
 
 İstekleri süreç açıkken, alınan durum ve olaylara göre gönderin. Komut yanıtı `type: "response"`, aynı `id` ve `ok` alanını taşır. Başarılı yanıt `result`, başarısız yanıt `error` (`code`, `message`) içerir. Asenkron olaylar ise `type: "event"`, `session_id`, artan `sequence`, `event` ve `data` alanlarıyla iletilir. Olaylar komut yanıtlarından önce veya sonra gelebilir. `status` sonucundaki `active=false` yeni oturumun açılabileceğini gösterir. JSON Lines modunda stdout protokol mesajlarına ayrılmıştır, tanı çıktıları stderr'e gönderilir.
+
+### Harici katılımcı ve harici başkan (aktif ajanlar)
+
+Mevcut CLI sürecinde `start` veya `participants` komutunda:
+- **Harici katılımcı** için katılımcı nesnesine `{"name":"Eleştirmen","role":"...","kind":"external","agent":"codex","model":"...","reasoning_effort":"..."}` (`agent`: `"codex"` veya `"antigravity"`; `model` ve `reasoning_effort` isteğe bağlı) verebilirsiniz. Sırası geldiğinde motor `awaiting_external_participant` durumunda `participant_requested` olayı üretir (`participant_request_id`, `round`, `speaker`, `role`, `agent`, `system_prompt`, `prompt`, `prompt_digest`). Bekleyen istek `status` yanıtındaki `pending_participant_request` alanından da alınır. Görüş aynı bağlantıdan `submit_participant_response` ile teslim edilir:
+
+```jsonl
+{"id":"part-answer-1","command":"submit_participant_response","params":{"session_id":"olaydan-alinan-oturum","participant_request_id":"olaydan-alinan-istek","text":"Görüş metni ve ---META--- bloğu","model":"gpt-6.2-astra","reasoning_effort":"high"}}
+```
+
+- **Harici başkan** için `chair` alanına `{"kind":"external","agent":"codex"}` (veya `"antigravity"`) verin. Son tur ve kullanıcının `approve` komutundan sonra motor `awaiting_external_chair` durumunda `chair_requested` olayı gönderir. Olayın `data` alanı `chair_request_id`, `agent`, `prompt` ve `prompt_digest` içerir. Bekleyen istek `status` yanıtındaki `pending_chair_request` alanından da alınabilir.
+
+Aktif ajan kendi oturum bağlamında planı hazırlayıp aynı bağlantıdan `submit_chair_plan` ile gönderir. Örnek:
+
+```jsonl
+{"id":"chair-answer-1","command":"submit_chair_plan","params":{"session_id":"olaydan-alinan-oturum","chair_request_id":"olaydan-alinan-baskan-istegi","text":"Hazırlanan uygulama planı"}}
+```
+
+`prompt_digest` isteğe bağlı doğrulama alanıdır. Harici katılımcı ve harici başkan için AI-Boardroom yeni ajan süreci veya harici API çağrısı başlatmaz; tüm katılımcılar ve başkan hariciyse API anahtarı gerekmez. Karma oturumlarda API katılımcılarının ve API başkanının rota/ücret izinleri geçerlidir. Harici abonelik tüketimi API maliyet sayacına dahil değildir. `stop` ile bekleyen istek iptal edilebilir. Bu oturumlar masaüstü geçmişinde okunabilir.
 
 ## Proje yapısı
 

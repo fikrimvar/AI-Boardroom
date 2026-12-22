@@ -8,7 +8,12 @@ import shutil
 import stat
 
 from .config import PAID_PLAN_MODELS, active_api_keys
-from .orchestrator import DiscussionEngine
+from .orchestrator import (
+    DiscussionEngine,
+    EXTERNAL_CHAIR_AGENTS,
+    is_external_participant,
+    validate_external_participant_definition,
+)
 from .plan_options import normalize_plan_options
 from .session_log import build_summary_report, new_session_dir, read_session_state, session_status_label
 
@@ -28,8 +33,19 @@ def validate_project(project):
 
 
 def validate_participants(personas):
+    if not isinstance(personas, list) or not personas:
+        return ValidationIssue(
+            "invalid_participants",
+            "Katılımcılar",
+            "Katılımcı isimleri benzersiz olmalı; Sen adı ayrılmıştır.",
+        )
+    for persona in personas:
+        try:
+            validate_external_participant_definition(persona)
+        except ValueError as exc:
+            return ValidationIssue("invalid_participants", "Katılımcılar", str(exc))
     names = [p["name"].casefold() for p in personas]
-    if not personas or len(names) != len(set(names)) or "sen" in names:
+    if len(names) != len(set(names)) or "sen" in names:
         return ValidationIssue(
             "invalid_participants",
             "Katılımcılar",
@@ -39,8 +55,11 @@ def validate_participants(personas):
 
 
 def validate_session_routes(cfg, routes):
+    api_routes = [item for item in routes if not is_external_participant(item)]
+    if not api_routes:
+        return None
     route = cfg["routing"]
-    providers = {item["provider"] for item in routes}
+    providers = {item["provider"] for item in api_routes}
     if route["mode"] == "paid" and not route["paid_enabled"]:
         return ValidationIssue(
             "paid_disabled",
@@ -59,7 +78,7 @@ def validate_session_routes(cfg, routes):
         )
     keys = active_api_keys(cfg)
     if route.get("paid_plan_only"):
-        chosen_models = {item["model"] for item in routes}
+        chosen_models = {item["model"] for item in api_routes}
         if providers != {"openrouter"} or not chosen_models <= PAID_PLAN_MODELS:
             return ValidationIssue(
                 "paid_plan_scope",
@@ -78,6 +97,8 @@ def validate_session_routes(cfg, routes):
 
 
 def validate_summary_retry(engine, cfg):
+    if engine.external_chair is not None:
+        return ValidationIssue("external_chair", "Harici başkan", "Harici başkan oturumunda API özeti yenilenemez.")
     if engine.completed_rounds != engine.rounds or engine.session_status not in ("completed", "summary_failed"):
         return ValidationIssue("incomplete_session", "Eksik oturum", "Nihai rapor için tüm turlar tamamlanmış olmalı.")
     if cfg["routing"]["mode"] != engine.routing_config["mode"]:
@@ -92,7 +113,10 @@ def validate_summary_retry(engine, cfg):
 
 
 def create_discussion_engine(project, personas, rounds, cfg, *, sessions_dir=None, require_plan_approval=True,
+                             external_chair=None,
                              **engine_kwargs):
+    if external_chair is not None and (external_chair not in EXTERNAL_CHAIR_AGENTS or not require_plan_approval):
+        raise ValueError("Harici başkan seçimi ve zorunlu plan onayı geçerli olmalı.")
     summary_provider = cfg.get("summary_provider")
     summary_model = cfg.get("summary_model")
     session_path = new_session_dir(project, sessions_dir=sessions_dir)
@@ -108,33 +132,69 @@ def create_discussion_engine(project, personas, rounds, cfg, *, sessions_dir=Non
         routing_config=cfg["routing"],
         discussion_options=cfg.get("discussion_options"),
         require_plan_approval=require_plan_approval,
+        external_chair=external_chair,
         **engine_kwargs,
     )
 
 
-def prepare_resumed_engine(source, cfg, *, sessions_dir, require_plan_approval=True, **engine_kwargs):
+def can_resume_session(state, *, allow_external_chair=False, allow_external_participants=False):
+    chair = state.get("chair") or {}
+    if not isinstance(chair, dict):
+        return False
+    if chair.get("kind") == "external":
+        if not allow_external_chair or chair.get("agent") not in EXTERNAL_CHAIR_AGENTS:
+            return False
+    participants = state.get("participants")
+    if isinstance(participants, list) and any(is_external_participant(p) for p in participants):
+        if not allow_external_participants:
+            return False
+    return DiscussionEngine.can_resume_round(state)
+
+
+def prepare_resumed_engine(source, cfg, *, sessions_dir, require_plan_approval=True,
+                           allow_external_chair=False, allow_external_participants=False, **engine_kwargs):
     """Validate and restore an incomplete session into a fresh session directory without mutating the source."""
     root = Path(sessions_dir)
     state = read_session_state(root / source)
     if not DiscussionEngine.can_resume_round(state):
         raise ValueError("Eksik tur bulunamadı")
-    if state["usage_mode"] != cfg["routing"]["mode"]:
+    chair = state.get("chair") or {}
+    if not isinstance(chair, dict):
+        return None, None, ValidationIssue("invalid_chair", "Başkan", "Kayıttaki başkan seçimi geçersiz.")
+    external_chair = None
+    if chair.get("kind") == "external":
+        if not allow_external_chair or chair.get("agent") not in EXTERNAL_CHAIR_AGENTS:
+            return None, None, ValidationIssue(
+                "external_chair", "Harici başkan",
+                "Bu oturumu sürdürmek için harici başkanı destekleyen bağlı bir denetleyici gerekir.",
+            )
+        external_chair = chair["agent"]
+    personas = state["participants"]
+    if any(is_external_participant(p) for p in personas) and not allow_external_participants:
+        return None, None, ValidationIssue(
+            "external_participants", "Harici katılımcı",
+            "Bu oturumu sürdürmek için harici katılımcıları destekleyen bağlı bir denetleyici gerekir.",
+        )
+    summary = {
+        "provider": state.get("summary_provider", cfg["summary_provider"]),
+        "model": state.get("summary_model", cfg["summary_model"]),
+    }
+    api_personas = [p for p in personas if not is_external_participant(p)]
+    pinned_routes = [
+        {"provider": entry["provider"], "model": entry["route_model"]}
+        for entry in state.get("role_models", {}).values()
+    ]
+    routes = [*api_personas, *pinned_routes]
+    if external_chair is None:
+        routes.append(summary)
+    if routes and state["usage_mode"] != cfg["routing"]["mode"]:
         return None, None, ValidationIssue(
             "layer_mismatch",
             "Kullanım katmanı",
             "Devam etmek için bu kayıtta kullanılan API katmanını seçin.",
             open_settings=True,
         )
-    personas = state["participants"]
-    summary = {
-        "provider": state.get("summary_provider", cfg["summary_provider"]),
-        "model": state.get("summary_model", cfg["summary_model"]),
-    }
-    pinned_routes = [
-        {"provider": entry["provider"], "model": entry["route_model"]}
-        for entry in state.get("role_models", {}).values()
-    ]
-    issue = validate_session_routes(cfg, [*personas, *pinned_routes, summary])
+    issue = validate_session_routes(cfg, routes)
     if issue is not None:
         return None, None, issue
     options = normalize_plan_options(state.get("discussion_options"))
@@ -149,6 +209,7 @@ def prepare_resumed_engine(source, cfg, *, sessions_dir, require_plan_approval=T
         routing_config=cfg["routing"],
         discussion_options=options,
         require_plan_approval=require_plan_approval,
+        external_chair=external_chair,
         **engine_kwargs,
     )
     engine.restore_round(state, source)
@@ -203,12 +264,12 @@ def list_sessions(sessions_dir):
             "date": date,
             "topic": topic,
             "heading": heading,
-            "resumable": DiscussionEngine.can_resume_round(state),
+            "resumable": can_resume_session(state, allow_external_chair=True, allow_external_participants=True),
         })
     return entries
 
 
-def find_recoverable_session(sessions):
+def find_recoverable_session(sessions, *, allow_external_chair=False, allow_external_participants=False):
     resumed_sources = set()
     candidates = []
     for item in sessions:
@@ -216,7 +277,11 @@ def find_recoverable_session(sessions):
         source = state.get("resumed_from")
         if isinstance(source, str) and source:
             resumed_sources.add(source)
-        if item["resumable"]:
+        if item["resumable"] and can_resume_session(
+            state,
+            allow_external_chair=allow_external_chair,
+            allow_external_participants=allow_external_participants,
+        ):
             candidates.append((str(state.get("timestamp") or item["name"]), item["name"], item))
     latest = max((entry for entry in candidates if entry[1] not in resumed_sources), default=None, key=lambda e: e[:2])
     return latest[2] if latest else None
@@ -249,10 +314,11 @@ def available_handoff_options(engine, catalog_entries, providers):
     entries = list(catalog_entries)
     if engine.routing_config["mode"] == "paid":
         routes = [
-            *engine.personas,
+            *[p for p in engine.personas if not is_external_participant(p)],
             *engine.routing_config.get("paid_fallbacks", []),
-            {"provider": engine.summary_provider, "model": engine.summary_model},
         ]
+        if engine.external_chair is None:
+            routes.append({"provider": engine.summary_provider, "model": engine.summary_model})
         known = {(entry["provider"], entry["id"]) for entry in entries}
         for route in routes:
             provider, model = route.get("provider"), route.get("model")
@@ -269,6 +335,8 @@ def output_retry_increases(engine, output_limit, summary_provider, summary_model
         missing = engine.missing_round_roles()
         if missing:
             for persona in engine.personas:
+                if is_external_participant(persona):
+                    continue
                 name = persona["name"]
                 if name not in missing:
                     continue
@@ -281,7 +349,7 @@ def output_retry_increases(engine, output_limit, summary_provider, summary_model
                     role_increases.append((name, growth[0], growth[1]))
     summary_growth = (
         engine.retry_output_increase(summary_provider, summary_model, "summary", output_limit)
-        if include_summary else None
+        if include_summary and engine.external_chair is None else None
     )
     return role_increases, summary_growth
 

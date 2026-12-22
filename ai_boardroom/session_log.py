@@ -34,6 +34,8 @@ def extract_plan_review(summary):
 SESSION_STATUS_LABELS = {
     "running": "Sürüyor", "paused": "Tur sonunda bekliyor", "round_incomplete": "Eksik · Yanıt bekliyor",
     "awaiting_plan": "Plan veya ek tur seçimi bekleniyor",
+    "awaiting_external_chair": "Harici başkan yanıtı bekleniyor",
+    "awaiting_external_participant": "Harici katılımcı yanıtı bekleniyor",
     "summarizing": "Plan hazırlanıyor", "completed": "Tamamlandı", "stopped": "Eksik · Durduruldu",
     "failed": "Eksik · Hata oluştu", "summary_failed": "Eksik · Plan oluşturulamadı",
     "review_required": "Eksik · İnsan incelemesi gerekli", "save_failed": "Eksik · Kayıt hatası",
@@ -43,6 +45,32 @@ SESSION_STATUS_LABELS = {
 
 def session_status_label(status):
     return SESSION_STATUS_LABELS.get(status, "Durum bilinmiyor")
+
+
+def external_chair_notice(state):
+    chair = state.get("chair") or {}
+    if not isinstance(chair, dict) or chair.get("kind") != "external":
+        return ""
+    agent_name = chair.get("agent")
+    agent = agent_name.capitalize() if agent_name in ("codex", "antigravity") else "Bilinmiyor"
+    return (f"Harici başkan (bildirilen kaynak: {agent}). Başkan için AI-Boardroom API çağrısı yapılmaz. "
+            "Harici abonelik tüketimi ve maliyeti API sayaçlarına dahil değildir.")
+
+
+def external_participants_notice(state):
+    participants = [p for p in (state.get("participants") or [])
+                    if isinstance(p, dict) and p.get("kind") == "external"]
+    if not participants:
+        return ""
+    agents = []
+    for p in participants:
+        agent_name = p.get("agent")
+        label = agent_name.capitalize() if agent_name in ("codex", "antigravity") else "Bilinmiyor"
+        if label not in agents:
+            agents.append(label)
+    return (f"Harici katılımcılar (bildirilen kaynak: {', '.join(agents)}). "
+            "Harici katılımcılar için AI-Boardroom API çağrısı yapılmaz. "
+            "Harici abonelik tüketimi ve maliyeti API sayaçlarına dahil değildir.")
 
 
 def new_session_dir(project_text, sessions_dir=None):
@@ -195,7 +223,11 @@ def build_discussion_report(transcript, state=None, *, include_trace=True):
             if extension["instruction"]:
                 lines.extend([f"**Kullanıcı isteği:** {extension['instruction']}", ""])
         for entry in grouped.get(key, []):
-            model_txt = f" — {entry['model']}" if entry.get("model") else ""
+            if entry.get("participant_kind") == "external":
+                ext_bits = [part for part in (entry.get("agent"), entry.get("model"), entry.get("reasoning_effort")) if part]
+                model_txt = f" — {' · '.join(ext_bits)}" if ext_bits else " — Harici ajan"
+            else:
+                model_txt = f" — {entry['model']}" if entry.get("model") else ""
             references = " · ".join(entry[key] for key in ("message_id", "user_question_id", "user_objection_id")
                                     if include_trace and entry.get(key))
             reference_text = f" [{references}]" if references else ""
@@ -211,6 +243,19 @@ def build_discussion_report(transcript, state=None, *, include_trace=True):
                     item = entry["model_handoff"]
                     lines.append(f"**Kullanıcı seçimiyle model devri: {item['from']['actual_model']} → "
                                  f"{item['to']['actual_model']}.**")
+                lines.append("")
+            elif include_trace and entry.get("participant_kind") == "external":
+                src_labels = {"reported": "bildirilen", "declared": "tanımlanan"}
+                agent_label = entry.get("agent") or "bilinmiyor"
+                model_val = entry.get("model") or "bildirilmedi"
+                model_src = src_labels.get(entry.get("model_source"), "")
+                model_part = f"{model_val} ({model_src})" if model_src else model_val
+                parts = [f"Harici ajan: {agent_label}", f"Model: {model_part}"]
+                if entry.get("reasoning_effort"):
+                    effort_src = src_labels.get(entry.get("reasoning_effort_source"), "")
+                    effort_part = f"{entry['reasoning_effort']} ({effort_src})" if effort_src else entry["reasoning_effort"]
+                    parts.append(f"Düşünme seviyesi: {effort_part}")
+                lines.append(" | ".join(parts))
                 lines.append("")
             lines.append(entry["text"])
             lines.append("")
@@ -240,6 +285,10 @@ def build_routing_report(state):
              f"Uygulama denemesi: {sum(e.get('event') == 'attempt' for e in events) if events else 'eski kayıtta bilinmiyor'} | Yanıt kaydı: {len(calls)} | Hata kaydı: {len(state.get('api_errors', []))}",
              f"Bilinen maliyet toplamı: ${sum(known):.8f} | Maliyeti bildirilmeyen çağrı: {unknown}",
              "Bilinmeyen maliyet sıfır kabul edilmez. Kullanım bilgisi dönmeyen hatalı/yanıtsız denemelerin maliyeti doğrulanamaz. Uygulama sayacı sağlayıcının günlük kota sayacı değildir.", ""]
+    if notice := external_chair_notice(state):
+        lines.extend([notice, ""])
+    if p_notice := external_participants_notice(state):
+        lines.extend([p_notice, ""])
     quota = state.get("free_quota")
     if quota:
         lines.append(f"Başlangıç günlük kota sorgusu: {quota.get('used', '?')}/{quota.get('limit', '?')}; kalan {quota.get('remaining', '?')} (sorgu anındaki değer).")
@@ -281,6 +330,10 @@ def build_api_html(state):
               f"Maliyeti bildirilmeyen: {len(calls) - len(known)}</p>"
               f"<p>Uygulama denemesi: {sum(e.get('event') == 'attempt' for e in state.get('routing_events', []))} | Hata kaydı: {len(state.get('api_errors', []))}</p>"
               "<p>Bilinmeyen maliyet sıfır sayılmaz. Kullanım bilgisi dönmeyen hatalı/yanıtsız denemelerin maliyeti doğrulanamaz. Maliyetler API'nin bildirdiği değerlerdir; bu sayaç sağlayıcının günlük kotası değildir.</p>")
+    if notice := external_chair_notice(state):
+        header += f"<p>{safe(notice)}</p>"
+    if p_notice := external_participants_notice(state):
+        header += f"<p>{safe(p_notice)}</p>"
     quota = state.get("free_quota")
     if quota:
         header += f"<p>Başlangıç günlük kota sorgusu: {safe(quota.get('used', '?'))}/{safe(quota.get('limit', '?'))}; kalan {safe(quota.get('remaining', '?'))}. Bu değer sorgu anına aittir.</p>"
@@ -378,7 +431,12 @@ def _history_overview(state, task):
     if unknown:
         cost += f" · {unknown} çağrının maliyeti bildirilmedi."
 
-    lines = [_history_header(state, "Özet ve Plan").rstrip(), "", cost, "", "## Uygulama Planı", ""]
+    lines = [_history_header(state, "Özet ve Plan").rstrip(), "", cost, ""]
+    if notice := external_chair_notice(state):
+        lines.extend([notice, ""])
+    if p_notice := external_participants_notice(state):
+        lines.extend([p_notice, ""])
+    lines.extend(["## Uygulama Planı", ""])
     if task:
         lines.extend(["Plan, insan incelemesine sunulmuştur.", ""])
         if notes := extract_plan_review(state.get("summary") or ""):
@@ -479,6 +537,8 @@ def build_tracking_html(state):
 
     labels = {"running": "Tartışılıyor", "paused": "Tur sonunda bekliyor", "stopped": "Durduruldu / eksik",
               "awaiting_plan": "Plan veya ek tur seçimi bekleniyor",
+              "awaiting_external_chair": "Harici başkan yanıtı bekleniyor",
+              "awaiting_external_participant": "Harici katılımcı yanıtı bekleniyor",
               "round_incomplete": "Tur eksik · model yeniden denenebilir",
               "failed": "Hata / eksik", "summary_failed": "Turlar tamam; rapor başarısız",
               "summarizing": "Nihai rapor hazırlanıyor", "completed": "Rapor hazır — insan incelemesi gerekli",

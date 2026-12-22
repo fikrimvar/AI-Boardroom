@@ -8,7 +8,13 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .session_log import cancellation_details, question_answers, session_status_label
+from .session_log import (
+    cancellation_details,
+    external_chair_notice,
+    external_participants_notice,
+    question_answers,
+    session_status_label,
+)
 from .storage import atomic_write
 
 CODE_LABELS = {
@@ -137,9 +143,15 @@ def _participant_labels(state: dict[str, Any]) -> list[str]:
     for item in state.get("participants") or []:
         if isinstance(item, dict):
             name = item.get("name") or item.get("role") or ""
-            model = item.get("model") or ""
-            if name:
-                result.append(f"{name} ({model})" if model else str(name))
+            if item.get("kind") == "external":
+                bits = [part for part in (item.get("agent"), item.get("model"), item.get("reasoning_effort")) if part]
+                detail = f"Harici: {' · '.join(bits)}" if bits else "Harici"
+                if name:
+                    result.append(f"{name} ({detail})")
+            else:
+                model = item.get("model") or ""
+                if name:
+                    result.append(f"{name} ({model})" if model else str(name))
         elif isinstance(item, str) and item.strip():
             result.append(item.strip())
     return result
@@ -526,6 +538,10 @@ def build_readable_markdown(state: dict[str, Any]) -> str:
         f"- Bilinen toplam maliyet: **${t['known_cost_usd']:.4f}** "
         f"(maliyeti bildirilmeyen çağrı: {t['unknown_cost_calls']})."
     )
+    if notice := external_chair_notice(state):
+        lines.append(f"- {notice}")
+    if p_notice := external_participants_notice(state):
+        lines.append(f"- {p_notice}")
     lines.append(f"- META takip uyarısı sayısı: **{t['meta_warning_count']}**.")
     if t["sample_meta_warnings"]:
         lines.append("- Örnek takip uyarıları:")
@@ -606,6 +622,12 @@ def build_readable_html(state: dict[str, Any]) -> str:
     b = build_readable_bundle(state)
     c = b["counts"]
     t = b["tech"]
+    chair_notice = external_chair_notice(state)
+    participants_notice = external_participants_notice(state)
+    chair_notice_html = (
+        (f"<li>{e(chair_notice)}</li>" if chair_notice else "")
+        + (f"<li>{e(participants_notice)}</li>" if participants_notice else "")
+    )
     plan_html = _plan_md_to_html(format_plan_for_reading(b["plan_md"]))
 
     if b["agreed"]:
@@ -859,6 +881,7 @@ def build_readable_html(state: dict[str, Any]) -> str:
     <ul>
       <li>Toplam API çağrısı: <strong>{t['api_calls']}</strong> · Hata: <strong>{t['api_errors']}</strong> · Uzunluk sınırında kesilen: <strong>{t['truncated']}</strong></li>
       <li>Bilinen toplam maliyet: <strong>${t['known_cost_usd']:.4f}</strong> (maliyeti bildirilmeyen: {t['unknown_cost_calls']})</li>
+      {chair_notice_html}
       <li>META takip uyarısı sayısı: <strong>{t['meta_warning_count']}</strong></li>
     </ul>
     {warn_html}

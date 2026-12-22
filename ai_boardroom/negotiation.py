@@ -78,10 +78,10 @@ def parse_meta_record(line, *, from_visible=False):
     return key, value
 
 
-def parse_meta_block(response_text, code_policy="plan_only"):
-    """Separate the visible reply from the tracking records."""
+def parse_meta_block_details(response_text, code_policy="plan_only"):
+    """Separate the visible reply from tracking records and expose pre-filter visibility."""
     if not response_text:
-        return "", {}
+        return "", {}, "", False
     # Preserve offsets while ignoring markers and labels inside code examples.
     searchable = FENCED_CODE.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), response_text)
     separator = META_SEPARATOR_RE.search(searchable)
@@ -129,7 +129,14 @@ def parse_meta_block(response_text, code_policy="plan_only"):
             reason = "META bölümü boş veya okunamadı" if separator else "META ayırıcı yok"
             meta.setdefault("warnings", []).append(f"{reason}. Görünür yanıttaki açık takip kayıtları okundu.")
     visible = "\n\n".join(part.strip() for part in (body, tail) if part.strip())
-    return filter_code_blocks(visible, code_policy), meta
+    has_meta_section = bool(separator or any(meta_values(meta, key) for key in meta if key != "warnings"))
+    return filter_code_blocks(visible, code_policy), meta, visible, has_meta_section
+
+
+def parse_meta_block(response_text, code_policy="plan_only"):
+    """Separate the visible reply from the tracking records."""
+    visible, meta, _, _ = parse_meta_block_details(response_text, code_policy)
+    return visible, meta
 
 
 def answer_records(meta):

@@ -42,7 +42,9 @@ CODE_RULES = {
     "plan_only": "Kaynak kod, kod bloğu veya kurulum betiği verme. Uygulamayı düz yazıyla tarif et.",
     "short_example": "Bir kararı açıklamak için gerekirse en fazla 10 satırlık tek bir örnek veya sözde kod ver. Tam dosya ve kurulum betiği verme.",
 }
-FENCED_CODE = re.compile(r"(?ms)^[ \t]*(`{3,}|~{3,})[^\n]*\n(.*?)(?:^[ \t]*\1[ \t]*(?:\n|$)|\Z)")
+FENCED_CODE = re.compile(
+    r"(?ms)^[ \t]*(?P<fence>(?P<ch>[`~])(?P=ch){2,})[^\n]*\n(?P<body>.*?)(?:^[ \t]*(?P=fence)(?P=ch)*[ \t]*(?:\n|$)|\Z)"
+)
 PLAN_REVIEW_MARKER = "---PLAN-KONTROL---"
 PLAN_REVIEW_SEPARATOR = re.compile(
     rf"(?m)^[ \t]*(?:#{{1,6}}[ \t]+)?(?:\*\*)?{PLAN_REVIEW_MARKER}(?:\*\*)?[ \t]*\r?$"
@@ -98,7 +100,7 @@ def _plan_locations(visible):
     return locations
 
 
-def plan_review(text, requirements, require_default_sections, *, diagnostics=None):
+def plan_review(text, requirements, require_default_sections, *, diagnostics=None, require_visible_task=False):
     normalized = _normalize_plan_text
 
     searchable = FENCED_CODE.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), text)
@@ -106,6 +108,8 @@ def plan_review(text, requirements, require_default_sections, *, diagnostics=Non
     task = (text[:marker.start()] if marker else text).strip()
     notes = []
     visible = FENCED_CODE.sub("", task)
+    if require_visible_task and not visible.strip():
+        return "", notes
     locations = _plan_locations(visible)
     if not require_default_sections:
         locations["metin"] = normalized(visible)
@@ -237,7 +241,7 @@ def filter_code_blocks(text, policy):
 
     def retain_short_example(match):
         nonlocal kept
-        if kept or len(match[2].splitlines()) > 10:
+        if kept or len(match["body"].splitlines()) > 10:
             return ""
         kept = True
         return match[0]

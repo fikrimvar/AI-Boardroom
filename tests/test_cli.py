@@ -356,6 +356,367 @@ class CliTests(unittest.TestCase):
         self.assertTrue(saved["plan_approved"])
         self.assertEqual(saved["project"], "Terminal oturumu")
 
+    def test_external_chair_uses_existing_jsonl_session_and_preserves_plan_controls(self):
+        cli = self.launch()
+        chair = {"kind": "external", "agent": "codex"}
+        for invalid in ({"kind": "external"}, {"kind": "external", "agent": "unknown"},
+                        {**chair, "provider": "openrouter"}):
+            self.error(cli.request("participants", {"chair": invalid}), "invalid_params")
+        self.assertEqual(self.result(cli.request("participants", {"chair": chair}))["chair"], chair)
+        session = self.result(cli.request("start", {"project": "Yerel kayıt", "rounds": 2}))
+        session_id = session["session_id"]
+        self.assertEqual(session["chair"], chair)
+        cli.event("round_paused", session_id, lambda data: data["round"] == 1)
+        self.assertEqual(self.result(cli.request("participants"))["chair"], chair)
+        self.error(cli.request("approve"), "invalid_state")
+        self.error(cli.request("submit_chair_plan", {"session_id": session_id,
+                                                    "chair_request_id": "early", "text": "Plan"}), "invalid_state")
+        question = "Kayıt nasıl saklanacak?"
+        self.result(cli.request("message", {"text": question, "kind": "question"}))
+        self.result(cli.request("continue"))
+        cli.event("round_paused", session_id, lambda data: data["round"] == 2)
+        status = self.result(cli.request("status"))
+        self.assertEqual(status["state"]["questions"][0]["status"], "answered")
+        self.assertIsNone(status["pending_chair_request"])
+        self.assertFalse(any(item.get("event") == "chair_requested" for item in cli.messages))
+        self.result(cli.request("approve"))
+        request = cli.event("chair_requested", session_id)["data"]
+        self.assertEqual(request["agent"], "codex")
+        self.assertIn(question, request["prompt"])
+        self.assertTrue(request["prompt_digest"])
+        status = self.result(cli.request("status"))
+        self.assertEqual(status["state"]["status"], "awaiting_external_chair")
+        self.assertEqual(status["pending_chair_request"], request)
+        self.assertTrue(status["state"]["plan_approved"])
+        self.assertEqual(len(status["state"]["api_calls"]), 2)
+        recorded = json.loads((cli.sessions / session_id / "transcript.json").read_text(encoding="utf-8"))
+        self.assertNotIn("prompt", recorded["external_chair"])
+        self.assertEqual(recorded["external_chair"]["chair_request_id"], request["chair_request_id"])
+        self.assertNotIn("pending_chair_request", recorded)
+        self.error(cli.request("message", {"text": "Plan sırasında yeni talimat"}), "invalid_state")
+        self.error(cli.request("start", {"project": "Başka oturum"}), "session_busy")
+        params = {"session_id": session_id, "chair_request_id": request["chair_request_id"],
+                  "prompt_digest": request["prompt_digest"], "text": "## Kullan\nYerel SQLite kullanın."}
+        self.error(cli.request("submit_chair_plan", {**params, "session_id": "foreign"}), "session_mismatch")
+        self.error(cli.request("submit_chair_plan", {**params, "chair_request_id": "old"}), "invalid_chair_request")
+        self.error(cli.request("submit_chair_plan", {**params, "prompt_digest": "wrong"}), "invalid_chair_request")
+        for invalid in ("", "   ", "```python\nprint(42)\n```",
+                        "---PLAN-KONTROL---\nKAPSAM: K0 | TAMAM", "---META---\nKARAR: Özet"):
+            with self.subTest(invalid=invalid):
+                self.error(cli.request("submit_chair_plan", {**params, "text": invalid}), "invalid_plan")
+                self.assertEqual(self.result(cli.request("status"))["pending_chair_request"], request)
+        plan = ("## Kullan\nYerel SQLite kullanın.\n## Yap\n1. Kaydı yazın.\n"
+                "## Yapma\nSunucu eklemeyin.\n## Doğrula\nKaydı okuyun.\n"
+                "```python\nprint('SILINECEK')\n```\n---PLAN-KONTROL---\nGEÇERSİZ SATIR")
+        self.result(cli.request("submit_chair_plan", {**params, "text": plan}))
+        cli.event("finished", session_id)
+        cli.event("session_ended", session_id, lambda data: data["status"] == "completed")
+        cli.event("worker_finished", session_id)
+        self.error(cli.request("submit_chair_plan", params), "invalid_state")
+        exported = self.result(cli.request("export"))["content"]
+        self.assertEqual(exported["chair"], chair)
+        self.assertEqual(exported["external_chair"]["status"], "completed")
+        self.assertEqual(len(exported["api_calls"]), 2)
+        self.assertNotIn("demo/chair:free", [call["actual_model"] for call in exported["api_calls"]])
+        self.assertEqual(len([e for e in exported["routing_events"] if e["purpose"] == "summary"]), 0)
+        self.assertIn("Yerel SQLite kullanın.", exported["summary"])
+        self.assertNotIn("SILINECEK", exported["summary"])
+        self.assertNotIn("---PLAN-KONTROL---", exported["summary"])
+        self.assertTrue(exported["plan_review_diagnostics"]["block_found"])
+        self.assertIn("Harici başkan", exported["summary_source"])
+        self.assertIn("Harici abonelik", self.result(cli.request("export", {"format": "md"}))["content"])
+        saved = json.loads((cli.sessions / session_id / "transcript.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["summary"], exported["summary"])
+        self.assertEqual(saved["external_chair"], exported["external_chair"])
+        self.assertIsNone(self.result(cli.request("status"))["pending_chair_request"])
+        self.assertTrue((cli.sessions / session_id / "ozet.md").is_file())
+        self.result(cli.request("shutdown"))
+        self.assertEqual(cli.finish(), 0)
+        events = [item for item in cli.messages if item.get("type") == "event"]
+        self.assertEqual([item["sequence"] for item in events], list(range(1, len(events) + 1)))
+        self.assertEqual(sum(item.get("event") == "chair_requested" for item in events), 1)
+        self.assertNotIn("offline-free-key", json.dumps(cli.messages, ensure_ascii=False))
+
+    def test_external_chair_stop_shutdown_and_eof_do_not_wait_for_agent(self):
+        for closing in ("stop", "shutdown", "eof"):
+            with self.subTest(closing=closing):
+                cli = self.launch()
+                session_id = self.result(cli.request("start", {
+                    "project": "Bekleyen dış başkan", "rounds": 1,
+                    "chair": {"kind": "external", "agent": "antigravity"},
+                }))["session_id"]
+                cli.event("round_paused", session_id)
+                self.result(cli.request("approve"))
+                request = cli.event("chair_requested", session_id)["data"]
+                if closing == "eof":
+                    cli.process.stdin.close()
+                else:
+                    self.result(cli.request(closing))
+                cli.event("session_ended", session_id, lambda data: data["status"] == "stopped")
+                cli.event("worker_finished", session_id)
+                if closing == "stop":
+                    self.assertIsNone(cli.process.poll())
+                    self.error(cli.request("submit_chair_plan", {
+                        "session_id": session_id, "chair_request_id": request["chair_request_id"], "text": "Geç yanıt",
+                    }), "invalid_state")
+                    self.assertEqual(self.result(cli.request("export"))["content"]["status"], "stopped")
+                    self.assertIsNone(self.result(cli.request("status"))["pending_chair_request"])
+                    self.result(cli.request("shutdown"))
+                self.assertEqual(cli.finish(), 0)
+                saved = json.loads((cli.sessions / session_id / "transcript.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved["status"], "stopped")
+                self.assertEqual(saved["external_chair"]["status"], "stopped")
+                self.assertFalse(saved["summary"])
+                self.assertEqual(len(saved["api_calls"]), 1)
+                self.assertFalse((cli.sessions / session_id / "ozet.md").exists())
+                self.assertTrue((cli.sessions / session_id / "oturum_raporu.md").is_file())
+
+    def test_external_chair_preserves_paid_validation_and_old_api_chair(self):
+        cli = self.launch()
+        external = {"kind": "external", "agent": "antigravity"}
+        params = {"project": "Ücretli katılımcı", "rounds": 1, "mode": "paid",
+                  "participants": [{"name": "Mimar", "role": "Test", "provider": "openai", "model": "fake-role"}],
+                  "chair": external}
+        self.error(cli.request("start", params), "paid_disabled")
+        # The configured API chair uses OpenRouter, for which the fake paid profile has no key.
+        # An external chair must not force that unused API route to be validated.
+        session_id = self.result(cli.request("start", {**params, "allow_paid": True}))["session_id"]
+        cli.event("round_paused", session_id)
+        self.result(cli.request("approve"))
+        request = cli.event("chair_requested", session_id)["data"]
+        self.result(cli.request("submit_chair_plan", {"session_id": session_id,
+                    "chair_request_id": request["chair_request_id"], "text": "Yerel kayıt kullanın."}))
+        cli.event("worker_finished", session_id)
+        state = self.result(cli.request("export"))["content"]
+        self.assertEqual(state["status"], "completed")
+        self.assertEqual(len(state["api_calls"]), 1)
+        self.assertEqual(state["api_calls"][0]["provider"], "openai")
+        api = {"provider": "openrouter", "model": "demo/chair:free"}
+        self.assertEqual(self.result(cli.request("participants", {"chair": api}))["chair"], api)
+        api_id = self.result(cli.request("start", {"project": "Normal API başkanı", "rounds": 1}))["session_id"]
+        cli.event("round_paused", api_id)
+        self.result(cli.request("approve"))
+        cli.event("worker_finished", api_id)
+        state = self.result(cli.request("export"))["content"]
+        self.assertEqual(state["status"], "completed")
+        self.assertEqual(state["chair"], api)
+        self.assertEqual(len(state["api_calls"]), 2)
+        self.assertEqual(state["api_calls"][-1]["actual_model"], "demo/chair:free")
+        self.result(cli.request("shutdown"))
+        self.assertEqual(cli.finish(), 0)
+
+    def test_external_chair_interactive_terminal_uses_same_submit_handler(self):
+        cli = self.launch(jsonl=False)
+        cli.send('start {"project":"Terminal dış başkan","rounds":1,"chair":{"kind":"external","agent":"codex"}}')
+        session_line = cli.wait(lambda line: '"session_id":' in line)
+        session_id = json.loads("{" + session_line.strip().rstrip(",") + "}")["session_id"]
+        cli.wait(lambda line: "[Olay round_paused]" in line)
+        cli.send("approve")
+        event_line = cli.wait(lambda line: "[Olay chair_requested]" in line)
+        request_id = event_line.split("chair_request_id=", 1)[1].split(")", 1)[0]
+        self.assertNotIn("PLAN-KONTROL", event_line)
+        cli.send("submit_chair_plan " + json.dumps({
+            "session_id": session_id, "chair_request_id": request_id, "text": "Yerel SQLite kaydı kullanın.",
+        }, ensure_ascii=False))
+        cli.wait(lambda line: "[Olay session_ended]" in line and "completed" in line)
+        cli.send("shutdown")
+        cli.wait(lambda line: "[Yanıt terminal-4]" in line)
+        self.assertEqual(cli.finish(), 0)
+        state = json.loads((cli.sessions / session_id / "transcript.json").read_text(encoding="utf-8"))
+        self.assertIn("Yerel SQLite kaydı kullanın.", state["summary"])
+        self.assertEqual(len(state["api_calls"]), 1)
+
+    def test_external_participant_jsonl_mixed_and_all_external_sessions(self):
+        cli = self.launch()
+        initial_status = self.result(cli.request("status"))
+        self.assertIsNone(initial_status["pending_chair_request"])
+        self.assertIsNone(initial_status["pending_participant_request"])
+
+        for invalid in (
+            [{"name": "E", "role": "R", "kind": "external"}],
+            [{"name": "E", "role": "R", "kind": "external", "agent": "unknown"}],
+            [{"name": "E", "role": "R", "kind": "external", "agent": "codex", "provider": "openrouter"}],
+        ):
+            self.error(cli.request("participants", {"participants": invalid}), "invalid_params")
+
+        mixed = [
+            {"name": "Mimar", "role": "Mimari", "provider": "openrouter", "model": "demo/a:free"},
+            {
+                "name": "Eleştirmen",
+                "role": "Risk",
+                "kind": "external",
+                "agent": "codex",
+                "model": "gpt-6.2-astra",
+                "reasoning_effort": "high",
+            },
+        ]
+        session = self.result(cli.request("start", {
+            "project": "Hibrit kurul testi",
+            "participants": mixed,
+            "chair": {"kind": "external", "agent": "antigravity"},
+            "rounds": 1,
+        }))
+        session_id = session["session_id"]
+        req = cli.event("participant_requested", session_id)["data"]
+        self.assertEqual(req["speaker"], "Eleştirmen")
+        self.assertEqual(req["agent"], "codex")
+        self.assertEqual(req["round"], 1)
+        self.assertIn("İlk görüş.", req["prompt"])
+
+        status = self.result(cli.request("status"))
+        self.assertEqual(status["state"]["status"], "awaiting_external_participant")
+        self.assertEqual(status["pending_participant_request"], req)
+
+        base = {
+            "session_id": session_id,
+            "participant_request_id": req["participant_request_id"],
+            "prompt_digest": req["prompt_digest"],
+            "text": "Harici elestiri metni.\n---META---\nGÖRÜŞ: Depolama | SQLite | Uygun",
+            "model": "gpt-6.2-astra",
+            "reasoning_effort": "high",
+        }
+        self.error(cli.request("submit_participant_response", {**base, "session_id": "foreign"}), "session_mismatch")
+        self.error(cli.request("submit_participant_response", {**base, "participant_request_id": "stale", "text": ""}),
+                   "invalid_participant_request")
+        self.error(cli.request("submit_participant_response", {**base, "participant_request_id": "stale", "text": None}),
+                   "invalid_participant_request")
+        self.error(cli.request("submit_participant_response", {**base, "text": None}), "invalid_params")
+        self.error(cli.request("submit_participant_response", {**base, "prompt_digest": "wrong", "text": ""}),
+                   "invalid_participant_request")
+        for bad_text, code in (
+            ("", "empty_response"),
+            ("---META---\nKARAR: X", "meta_only"),
+            ("```python\n---META---\nKARAR: X\n```", "empty_response"),
+        ):
+            self.error(cli.request("submit_participant_response", {**base, "text": bad_text}), code)
+        self.error(cli.request("submit_participant_response", {**base, "model": "other-model"}), "identity_mismatch")
+
+        # Retrying with SAME participant_request_id (and new JSONL command id) succeeds!
+        self.result(cli.request("submit_participant_response", base))
+        cli.event("round_paused", session_id, lambda data: data["round"] == 1)
+        self.error(cli.request("submit_participant_response", base), "invalid_state")
+
+        self.result(cli.request("approve"))
+        chair_req = cli.event("chair_requested", session_id)["data"]
+        self.assertIn("Harici elestiri metni.", chair_req["prompt"])
+        self.result(cli.request("submit_chair_plan", {
+            "session_id": session_id,
+            "chair_request_id": chair_req["chair_request_id"],
+            "text": "Yerel SQLite kullanın.",
+        }))
+        cli.event("session_ended", session_id, lambda data: data["status"] == "completed")
+        cli.event("worker_finished", session_id)
+        exported = self.result(cli.request("export"))["content"]
+        self.assertEqual(len(exported["api_calls"]), 1)
+        self.assertIn("Harici katılımcılar", self.result(cli.request("export", {"format": "md"}))["content"])
+
+        # All-external session with paid mode & paid_enabled=False (0 API routes!) completes with 0 API calls.
+        all_ext = [
+            {"name": "CodexÜye", "role": "Eleştirmen", "kind": "external", "agent": "codex"},
+            {"name": "AgyÜye", "role": "Mimar", "kind": "external", "agent": "antigravity"},
+        ]
+        s2 = self.result(cli.request("start", {
+            "project": "Tam harici oturum",
+            "participants": all_ext,
+            "chair": {"kind": "external", "agent": "codex"},
+            "rounds": 1,
+            "mode": "paid",
+            "allow_paid": False,
+        }))["session_id"]
+        r1 = cli.event("participant_requested", s2)["data"]
+        self.result(cli.request("submit_participant_response", {
+            "session_id": s2, "participant_request_id": r1["participant_request_id"],
+            "text": "Ilk harici gorus.\n---META---\nGÖRÜŞ: Mimari | Sade | Net",
+            "model": "gpt-6.2-astra", "reasoning_effort": "high",
+        }))
+        r2 = cli.event("participant_requested", s2, lambda d: d["speaker"] == "AgyÜye")["data"]
+        self.error(cli.request("submit_participant_response", {
+            "session_id": s2, "participant_request_id": r1["participant_request_id"],
+            "text": "Eski istek kimligi",
+        }), "invalid_participant_request")
+        self.result(cli.request("submit_participant_response", {
+            "session_id": s2, "participant_request_id": r2["participant_request_id"],
+            "text": "Ikinci harici gorus.\n---META---\nGÖRÜŞ: Mimari | Sade | Hizli",
+        }))
+        cli.event("round_paused", s2)
+        self.result(cli.request("approve"))
+        c2 = cli.event("chair_requested", s2)["data"]
+        self.result(cli.request("submit_chair_plan", {
+            "session_id": s2, "chair_request_id": c2["chair_request_id"], "text": "Sade tasarım uygulayın.",
+        }))
+        cli.event("session_ended", s2, lambda data: data["status"] == "completed")
+        cli.event("worker_finished", s2)
+        exp2 = self.result(cli.request("export"))["content"]
+        self.assertEqual(exp2["api_calls"], [])
+        self.assertEqual(len(exp2["transcript"]), 2)
+        self.result(cli.request("shutdown"))
+        self.assertEqual(cli.finish(), 0)
+        self.assertNotIn("offline-free-key", json.dumps(cli.messages, ensure_ascii=False))
+
+    def test_external_participant_with_api_chair_stop_shutdown_and_eof(self):
+        for closing in ("stop", "shutdown", "eof"):
+            with self.subTest(closing=closing):
+                cli = self.launch()
+                session_id = self.result(cli.request("start", {
+                    "project": "API baskan + harici katilimci kapanis",
+                    "rounds": 1,
+                    "participants": [{"name": "Eleştirmen", "role": "Risk", "kind": "external", "agent": "codex"}],
+                    "chair": {"provider": "openrouter", "model": "demo/chair:free"},
+                }))["session_id"]
+                req = cli.event("participant_requested", session_id)["data"]
+                if closing == "eof":
+                    cli.process.stdin.close()
+                else:
+                    self.result(cli.request(closing))
+                cli.event("session_ended", session_id, lambda data: data["status"] == "stopped")
+                cli.event("worker_finished", session_id)
+                if closing == "stop":
+                    self.assertIsNone(cli.process.poll())
+                    self.error(cli.request("submit_participant_response", {
+                        "session_id": "foreign-session",
+                        "participant_request_id": req["participant_request_id"],
+                        "text": "Yabanci oturum",
+                    }), "session_mismatch")
+                    self.error(cli.request("submit_participant_response", {
+                        "session_id": session_id,
+                        "participant_request_id": req["participant_request_id"],
+                        "text": "Gec yanit",
+                    }), "invalid_state")
+                    self.assertIsNone(self.result(cli.request("status"))["pending_participant_request"])
+                    self.result(cli.request("shutdown"))
+                self.assertEqual(cli.finish(), 0)
+                saved = json.loads((cli.sessions / session_id / "transcript.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved["status"], "stopped")
+                self.assertEqual(saved["external_participant"]["status"], "stopped")
+                self.assertEqual(saved["api_calls"], [])
+                self.assertTrue((cli.sessions / session_id / "oturum_raporu.md").is_file())
+
+    def test_external_participant_interactive_terminal_output_and_submit(self):
+        cli = self.launch(jsonl=False)
+        cli.send("start " + json.dumps({
+            "project": "Terminal harici katilimci",
+            "rounds": 1,
+            "participants": [{"name": "Eleştirmen", "role": "Risk", "kind": "external", "agent": "codex"}],
+            "chair": {"kind": "external", "agent": "antigravity"},
+        }, ensure_ascii=False))
+        session_line = cli.wait(lambda line: '"session_id":' in line)
+        session_id = json.loads("{" + session_line.strip().rstrip(",") + "}")["session_id"]
+        event_line = cli.wait(lambda line: "[Olay participant_requested]" in line)
+        request_id = event_line.split("participant_request_id=", 1)[1].split(")", 1)[0]
+        cli.send("submit_participant_response " + json.dumps({
+            "session_id": session_id,
+            "participant_request_id": request_id,
+            "text": "Terminalden harici gorus.\n---META---\nGÖRÜŞ: Test | OK | Net",
+            "model": "gpt-6.2-astra",
+        }, ensure_ascii=False))
+        cli.wait(lambda line: "[Olay round_paused]" in line)
+        cli.send("shutdown")
+        cli.wait(lambda line: "[Yanıt terminal-3]" in line)
+        self.assertEqual(cli.finish(), 0)
+        saved = json.loads((cli.sessions / session_id / "transcript.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["transcript"][0]["speaker"], "Eleştirmen")
+        self.assertEqual(saved["transcript"][0]["model"], "gpt-6.2-astra")
+
 
 if __name__ == "__main__":
     unittest.main()

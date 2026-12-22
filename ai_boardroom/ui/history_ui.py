@@ -9,11 +9,10 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QHBox
                              QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox,
                              QPushButton, QTabBar, QTextBrowser, QToolTip, QVBoxLayout, QWidget)
 
-from ..orchestrator import DiscussionEngine
 from ..readable_report import (build_readable_html, build_readable_markdown,
                                load_session_state, write_readable_html)
 from ..session_log import load_history_views, load_session_report
-from ..session_service import delete_sessions, find_recoverable_session, list_sessions
+from ..session_service import can_resume_session, delete_sessions, find_recoverable_session, list_sessions
 
 
 def open_readable_html_report(parent, session_path, state, *, open_url=None):
@@ -186,7 +185,7 @@ class HistoryPanel(QWidget):
                 self.history_modes.setCurrentIndex(0)
             else:
                 self.show_history_view()
-            self.resume_history_btn.setEnabled(not self._is_busy() and DiscussionEngine.can_resume_round(state))
+            self.resume_history_btn.setEnabled(not self._is_busy() and can_resume_session(state))
         except Exception:
             self.history_views = None
             self.history_state = None
