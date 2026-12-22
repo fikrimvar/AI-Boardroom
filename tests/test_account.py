@@ -1,4 +1,6 @@
 import os
+import subprocess
+import sys
 import time
 import types
 import unittest
@@ -6,7 +8,8 @@ from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtWidgets import QApplication
-from ai_boardroom.account_ui import fetch_account, AccountPanel
+from ai_boardroom.account import fetch_account
+from ai_boardroom.account_ui import AccountPanel
 
 
 def response(data, status=200):
@@ -84,3 +87,12 @@ class AccountTests(unittest.TestCase):
                 panel.worker.wait(1000)
             panel.timer.stop()
             panel.close()
+
+    def test_account_module_imports_without_pyqt6(self):
+        code = (
+            "import sys; sys.modules['PyQt6'] = None; sys.modules['PyQt6.QtCore'] = None; "
+            "from ai_boardroom.account import fetch_account, number; "
+            "assert number(1.5) and not number(True) and not number(float('nan'))"
+        )
+        completed = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(completed.returncode, 0, completed.stderr)

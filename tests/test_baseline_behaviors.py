@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
-from ai_boardroom import account_ui, config, main as ui, model_catalog, model_ui, orchestrator, routing, session_log
+from ai_boardroom import account, account_ui, config, main as ui, model_catalog, model_ui, orchestrator, routing, session_log
 
 
 def _sample_catalog():
@@ -63,6 +63,7 @@ class BaselineBehaviorTests(unittest.TestCase):
             patch.object(model_ui, "fetch_catalog", side_effect=AssertionError("Network forbidden")),
             patch.object(routing, "fetch_catalog", side_effect=AssertionError("Network forbidden")),
             patch.object(routing, "fetch_free_quota", side_effect=AssertionError("Network forbidden")),
+            patch.object(account, "fetch_account", side_effect=AssertionError("Network forbidden")),
             patch.object(account_ui, "fetch_account", side_effect=AssertionError("Network forbidden")),
             patch.object(orchestrator.DiscussionWorker, "_raw_call", side_effect=AssertionError("Network forbidden")),
             patch.object(ui, "load_config", side_effect=lambda: deepcopy(self.cfg)),

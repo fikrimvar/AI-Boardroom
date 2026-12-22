@@ -38,11 +38,14 @@ def fake_response(self, provider, model, prompt, key, system_prompt=None):
 def prepare_offline(ui, orchestrator, session_log, config, cfg, sessions, simulate_rate_limit=True):
     """Patch every network/catalog boundary in this separate demo process."""
     from ai_boardroom import routing
+    from ai_boardroom import account
     from ai_boardroom import account_ui
     from ai_boardroom import model_catalog
-    account_ui.fetch_account = lambda key, management_key="": {
+    fake_account = lambda key, management_key="": {
         "quota": {"used": 12, "limit": 50, "remaining": 38}, "credit_remaining": "9.25",
         "checked_at": "ÇEVRİMDIŞI DEMO", "credit_source": "SAHTE HESAP"}
+    account.fetch_account = fake_account
+    account_ui.fetch_account = fake_account
     routing.fetch_free_quota = lambda key: None
     from ai_boardroom import model_ui
     identifiers = ["demo/one:free", "demo/two:free", "demo/three:free"]
