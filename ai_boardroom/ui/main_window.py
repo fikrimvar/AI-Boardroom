@@ -47,6 +47,8 @@ class MainWindow(QMainWindow):
         self.paid_plan_only = bool(self.cfg["routing"].get("paid_plan_only"))
         self.worker = None
         self.summary_worker = None
+        self._discussion_active = False
+        self._summary_active = False
         self.session_dir = None
         self._summary_retry_failed = False
         self._persistent_error = ""
@@ -168,8 +170,8 @@ class MainWindow(QMainWindow):
         advanced = self.details_btn.isChecked()
         panel = self.boardroom_panel
         worker = self.worker
-        discussion_running = bool(worker and worker.isRunning())
-        summary_running = bool(self.summary_worker and self.summary_worker.isRunning())
+        discussion_running = bool(worker and (self._discussion_active or worker.isRunning()))
+        summary_running = bool(self.summary_worker and (self._summary_active or self.summary_worker.isRunning()))
         busy = discussion_running or summary_running
         starting = not busy
         stopping = bool(worker and hasattr(worker, "is_stopping") and worker.is_stopping())
@@ -469,6 +471,9 @@ class MainWindow(QMainWindow):
     def launch_discussion(self, worker):
         panel = self.boardroom_panel
         self.worker = worker
+        self.summary_worker = None
+        self._discussion_active = True
+        self._summary_active = False
         self.recovery_banner.hide()
         panel.reset_for_session(worker)
         self.summary_panel.reset_for_session()
@@ -476,21 +481,24 @@ class MainWindow(QMainWindow):
         self.activity_alert.hide()
         self._persistent_error = ""
 
-        self.worker.message_ready.connect(panel.append_message)
-        self.worker.status.connect(panel.status_label.setText)
-        self.worker.round_paused.connect(self.on_round_paused)
-        self.worker.finished_all.connect(self.on_finished)
-        self.worker.error.connect(self.on_error)
-        self.worker.finished.connect(self.on_worker_finished)
-        self.worker.state_changed.connect(self.on_state_changed)
-        self.worker.routing_event.connect(self.on_route_activity)
+        worker.message_ready.connect(lambda entry, w=worker: panel.append_message(entry) if w is self.worker else None)
+        worker.status.connect(lambda text, w=worker: panel.status_label.setText(text) if w is self.worker else None)
+        worker.round_paused.connect(lambda rnd, w=worker: self.on_round_paused(rnd) if w is self.worker else None)
+        worker.finished_all.connect(
+            lambda summary, transcript, source, w=worker:
+            self.on_finished(summary, transcript, source) if w is self.worker else None
+        )
+        worker.error.connect(lambda msg, w=worker: self.on_error(msg) if w is self.worker else None)
+        worker.finished.connect(lambda w=worker: self.on_worker_finished(worker=w))
+        worker.state_changed.connect(lambda state, w=worker: self.on_state_changed(state) if w is self.worker else None)
+        worker.routing_event.connect(lambda event, w=worker: self.on_route_activity(event) if w is self.worker else None)
         panel.project_input.setReadOnly(True)
         self.history_panel.delete_history_btn.setEnabled(False)
         self.history_panel.resume_history_btn.setEnabled(False)
 
         panel.continue_btn.setText("Sonraki Tura Geç")
         self.tabs.setCurrentWidget(self.boardroom_tab)
-        self.worker.start()
+        worker.start()
         self.update_classroom_controls()
 
     def on_round_paused(self, rnd):
@@ -637,8 +645,12 @@ class MainWindow(QMainWindow):
                 self.update_classroom_controls()
 
     def _busy(self):
-        return bool((self.worker and self.worker.isRunning()) or
-                    (self.summary_worker and self.summary_worker.isRunning()))
+        return bool(
+            self._discussion_active
+            or self._summary_active
+            or (self.worker and self.worker.isRunning())
+            or (self.summary_worker and self.summary_worker.isRunning())
+        )
 
     def on_stop(self):
         panel = self.boardroom_panel
@@ -697,7 +709,7 @@ class MainWindow(QMainWindow):
         if self._busy():
             panel.layer_status_label.setText("Bu oturum: " + ("Ücretsiz OpenRouter" if state.get("usage_mode") == "free" else "Ücretli / diğer API"))
         panel.set_composer_enabled(bool(self.worker and self.worker.accepting_messages))
-        panel.composer.setVisible(bool(self.worker and self.worker.isRunning()
+        panel.composer.setVisible(bool(self.worker and (self._discussion_active or self.worker.isRunning())
                                        and not (hasattr(self.worker, "is_stopping") and self.worker.is_stopping())
                                        and self.worker.accepting_messages))
         self.tracking_view.setHtml(build_tracking_html(state))
@@ -712,7 +724,10 @@ class MainWindow(QMainWindow):
         self.cancel_decision_btn.setEnabled(bool(self.worker and self.worker.accepting_messages
                                                  and self.cancel_decision_combo.count()))
 
-    def on_worker_finished(self):
+    def on_worker_finished(self, *, worker=None):
+        if worker is not None and worker is not self.worker:
+            return
+        self._discussion_active = False
         panel = self.boardroom_panel
         status = self.worker.session_status
         panel.activity_panel.finish(status, self._persistent_error or self.worker.last_error)
@@ -763,19 +778,37 @@ class MainWindow(QMainWindow):
         self._persistent_error = ""
         panel.activity_panel.begin("Özet modeli ve yedekler kontrol ediliyor...", clear=False)
         self.show_activity_alert("Özet yeniden oluşturuluyor. Canlı durumu izleyebilir veya API günlüğünü açabilirsiniz.", "info")
-        self.summary_worker = SummaryWorker(self.worker, self.cfg.get("summary_provider"), self.cfg.get("summary_model"))
+        target_worker = self.worker
+        summary_worker = SummaryWorker(target_worker, self.cfg.get("summary_provider"), self.cfg.get("summary_model"))
+        self.summary_worker = summary_worker
+        self._summary_active = True
         self._summary_retry_failed = False
-        self.summary_worker.result.connect(self.on_summary_rebuilt)
-        self.summary_worker.error.connect(self.on_summary_retry_error)
-        self.summary_worker.finished.connect(self.on_summary_thread_finished)
+        summary_worker.result.connect(
+            lambda text, source, sw=summary_worker, dw=target_worker:
+            self.on_summary_rebuilt(text, source, summary_worker=sw, target_worker=dw)
+        )
+        summary_worker.error.connect(
+            lambda message, sw=summary_worker, dw=target_worker:
+            self.on_summary_retry_error(message, summary_worker=sw, target_worker=dw)
+        )
+        summary_worker.finished.connect(
+            lambda sw=summary_worker, dw=target_worker:
+            self.on_summary_thread_finished(summary_worker=sw, target_worker=dw)
+        )
         panel.start_btn.setEnabled(False)
         self.summary_panel.retry_summary_btn.setEnabled(False)
         panel.stop_btn.setEnabled(True)
         self.history_panel.delete_history_btn.setEnabled(False)
-        self.summary_worker.start()
+        summary_worker.start()
         self.update_classroom_controls()
 
-    def on_summary_rebuilt(self, text, source):
+    def on_summary_rebuilt(self, text, source, *, summary_worker=None, target_worker=None):
+        if summary_worker is not None and summary_worker is not self.summary_worker:
+            return
+        if target_worker is not None and target_worker is not self.worker:
+            return
+        if not self.worker:
+            return
         try:
             self.worker.save_summary_result(text, source)
             self.on_finished(text, self.worker.transcript, source)
@@ -783,13 +816,22 @@ class MainWindow(QMainWindow):
             self._summary_retry_failed = True
             self.on_error("Yeni rapor kaydedilemedi. Önceki raporu ve disk alanını kontrol edin.")
 
-    def on_summary_thread_finished(self):
+    def on_summary_thread_finished(self, *, summary_worker=None, target_worker=None):
+        if summary_worker is not None and summary_worker is not self.summary_worker:
+            return
+        if target_worker is not None and target_worker is not self.worker:
+            return
+        self._summary_active = False
         self.on_worker_finished()
         if self._summary_retry_failed:
             self.boardroom_panel.activity_panel.finish("summary_failed", self._persistent_error)
             self.boardroom_panel.status_label.setText("Yeni özet üretilemedi; önceki rapor korundu. Nedenler model günlüğünde.")
 
-    def on_summary_retry_error(self, message):
+    def on_summary_retry_error(self, message, *, summary_worker=None, target_worker=None):
+        if summary_worker is not None and summary_worker is not self.summary_worker:
+            return
+        if target_worker is not None and target_worker is not self.worker:
+            return
         self._summary_retry_failed = True
         self._persistent_error = message
         self.boardroom_panel.activity_panel.history_toggle.setChecked(True)
@@ -832,7 +874,7 @@ class MainWindow(QMainWindow):
 
     def on_error(self, msg):
         if self.worker and (self.worker.session_status in ("failed", "summary_failed", "save_failed") or
-                            (self.summary_worker and self.summary_worker.isRunning())):
+                            (self.summary_worker and (self._summary_active or self.summary_worker.isRunning()))):
             self._persistent_error = msg
             self.show_activity_alert(msg, "warning")
             self.boardroom_panel.status_label.setText("Model denemeleri sona erdi; nedenler yukarıdaki günlükte gösteriliyor.")

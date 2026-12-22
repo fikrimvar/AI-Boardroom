@@ -279,6 +279,103 @@ class BaselineBehaviorTests(unittest.TestCase):
         window.worker = None
         window.summary_worker = None
 
+    def test_queued_stale_summary_cannot_enable_start_or_overwrite_new_session(self):
+        import json
+        import threading
+
+        window = self.make_window()
+        old_dir = self.sessions / "old-session"
+        old_dir.mkdir()
+        old_engine = orchestrator.DiscussionEngine(
+            "Old project",
+            [{"name": "Mimar", "role": "Test", "provider": "openrouter", "model": config.OPENROUTER_MODELS[0]}],
+            1, {"openrouter": "offline-free-key"}, queue.Queue(),
+            summary_provider="openrouter", summary_model=config.OPENROUTER_MODELS[0],
+            session_path=old_dir,
+            routing_config={**deepcopy(routing.DEFAULT_ROUTING), "mode": "free"},
+            catalog_loader=lambda: deepcopy(self.catalog),
+            quota_loader=lambda key: None,
+        )
+        old_engine.completed_rounds = 1
+        old_engine.session_status = "completed"
+        old_engine.save_summary_result("OLD_PRIOR", "Old source")
+        old_engine.generate_summary_only = lambda provider=None, model=None: ("OLD_REBUILT", "Old rebuilt")
+        old_worker = DiscussionWorker(engine=old_engine)
+        window.worker = old_worker
+        window.session_dir = old_dir
+        window.summary_panel.last_plan_md = "OLD_PRIOR"
+        window.summary_panel.last_summary_md = "OLD_PRIOR"
+
+        # Start real Qt SummaryWorker and wait for the thread to exit BEFORE processing Qt events.
+        window.on_retry_summary()
+        old_summary_worker = window.summary_worker
+        self.assertIsNotNone(old_summary_worker)
+        self.assertTrue(old_summary_worker.wait(3000))
+
+        # Trigger UI refresh while result/finished signals are still queued.
+        window.set_details_visible(True)
+        self.assertTrue(window._busy())
+        self.assertFalse(window.boardroom_panel.start_btn.isEnabled())
+
+        # Attempting to start a new session before queued signals are handled must be blocked.
+        window.boardroom_panel.project_input.setPlainText("New project")
+        window.on_start()
+        self.assertIs(window.worker, old_worker)
+
+        # Drain queued events so the old summary retry completes cleanly.
+        for _ in range(20):
+            self.app.processEvents()
+        self.assertFalse(window._busy())
+        self.assertTrue(window.boardroom_panel.start_btn.isEnabled())
+        self.assertEqual(old_engine.summary_text, "OLD_REBUILT")
+
+        # Now start a new session held in a controlled barrier and emit a late stale signal from old_summary_worker.
+        entered = threading.Event()
+        release = threading.Event()
+        new_dir = self.sessions / "new-session"
+        new_dir.mkdir()
+
+        def held_raw_call(*args, **kwargs):
+            entered.set()
+            release.wait(5)
+            return "Yeni görüş.\n---META---\nGÖRÜŞ: Test | Yeni | Gerekçe"
+
+        new_engine = orchestrator.DiscussionEngine(
+            "New project",
+            [{"name": "Mimar", "role": "Test", "provider": "openrouter", "model": config.OPENROUTER_MODELS[0]}],
+            1, {"openrouter": "offline-free-key"}, queue.Queue(),
+            summary_provider="openrouter", summary_model=config.OPENROUTER_MODELS[0],
+            session_path=new_dir,
+            routing_config={**deepcopy(routing.DEFAULT_ROUTING), "mode": "free", "free_interval_seconds": 0},
+            catalog_loader=lambda: deepcopy(self.catalog),
+            quota_loader=lambda key: None,
+            require_plan_approval=True,
+        )
+        new_engine._raw_call = held_raw_call
+        new_engine._routing_wait = lambda seconds, reason="": new_engine._check_stop()
+        new_worker = DiscussionWorker(engine=new_engine)
+        window.launch_discussion(new_worker)
+        try:
+            self.assertTrue(entered.wait(5))
+            old_summary_worker.result.emit("STALE_OLD_REBUILT", "Stale source")
+            old_summary_worker.error.emit("Stale error")
+            old_summary_worker.finished.emit()
+            for _ in range(20):
+                self.app.processEvents()
+            self.assertEqual(new_engine.summary_text, "")
+            self.assertNotEqual(new_engine.session_status, "completed")
+            self.assertEqual(new_engine.completed_rounds, 0)
+            self.assertEqual(window.summary_panel.last_plan_md, "")
+            saved_new = json.loads((new_dir / "transcript.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved_new["summary"], "")
+            self.assertNotEqual(saved_new["status"], "completed")
+        finally:
+            new_worker.stop()
+            release.set()
+            new_worker.wait(3000)
+            for _ in range(20):
+                self.app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()
