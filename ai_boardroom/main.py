@@ -31,10 +31,10 @@ from .session_service import (available_handoff_options, create_discussion_engin
 from .readable_report import (build_readable_html, build_readable_markdown,
                               load_session_state, write_readable_html)
 from .routing import DEFAULT_ROUTING
-from .model_ui import ModelLibrary, ModelPicker
-from .activity_ui import ActivityPanel
-from .account_ui import AccountPanel
-from .classroom_style import CLASSROOM_STYLE
+from .ui.model_ui import ModelLibrary, ModelPicker
+from .ui.activity_ui import ActivityPanel
+from .ui.account_ui import AccountPanel
+from .ui.classroom_style import CLASSROOM_STYLE
 
 APP_ICON = Path(__file__).with_name("assets") / "ai-boardroom.ico"
 WINDOWS_APP_ID = "FikrimVar.AIBoardroom"

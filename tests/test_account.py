@@ -9,7 +9,7 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtWidgets import QApplication
 from ai_boardroom.account import fetch_account
-from ai_boardroom.account_ui import AccountPanel
+from ai_boardroom.ui.account_ui import AccountPanel
 
 
 def response(data, status=200):

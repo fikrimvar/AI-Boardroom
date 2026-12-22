@@ -14,7 +14,7 @@ class ActivityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
-        from ai_boardroom.activity_ui import ActivityPanel
+        from ai_boardroom.ui.activity_ui import ActivityPanel
         cls.panel_type = ActivityPanel
 
     def setUp(self):

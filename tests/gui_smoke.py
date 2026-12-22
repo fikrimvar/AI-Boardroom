@@ -18,10 +18,10 @@ from ai_boardroom import config
 from ai_boardroom import main as ui
 from ai_boardroom import orchestrator
 from ai_boardroom import routing
-from ai_boardroom import model_ui
+from ai_boardroom.ui import model_ui
 from ai_boardroom import session_log
 from manual_demo import prepare_offline
-from ai_boardroom.model_ui import ModelPicker, ModelEditor
+from ai_boardroom.ui.model_ui import ModelPicker, ModelEditor
 
 
 def main():

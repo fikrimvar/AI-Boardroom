@@ -4,7 +4,7 @@ from decimal import Decimal, InvalidOperation
 from PyQt6.QtCore import QThread, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QLineEdit
 
-from .account import fetch_account, number
+from ..account import fetch_account, number
 
 
 class AccountWorker(QThread):

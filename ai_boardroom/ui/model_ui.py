@@ -8,8 +8,8 @@ from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushBut
     QComboBox, QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem, QAbstractItemView,
     QHeaderView, QDialog, QDialogButtonBox, QFormLayout, QMessageBox)
 
-from .model_catalog import (cached_catalog, fetch_catalog, filter_catalog_entries,
-                            is_valid_model_id, price_label, save_catalog)
+from ..model_catalog import (cached_catalog, fetch_catalog, filter_catalog_entries,
+                             is_valid_model_id, price_label, save_catalog)
 
 PROVIDERS = ["openrouter", "openai", "anthropic", "gemini", "groq"]
 
