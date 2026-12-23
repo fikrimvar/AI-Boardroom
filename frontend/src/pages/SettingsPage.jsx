@@ -14,8 +14,31 @@ import {
   Server,
   AlertTriangle,
   Terminal,
+  KeyRound,
+  CheckCircle2,
 } from 'lucide-react';
-import { isCustomProvider } from '../api/client';
+import { isCustomCliAgent, isCustomProvider } from '../api/client';
+
+const DIRECT_PROVIDERS = [
+  { id: 'anthropic', label: 'Anthropic (Claude API)', placeholder: 'sk-ant-...' },
+  { id: 'openai', label: 'OpenAI (GPT API)', placeholder: 'sk-...' },
+  { id: 'gemini', label: 'Google (Gemini API)', placeholder: 'AIza...' },
+  { id: 'groq', label: 'Groq API', placeholder: 'gsk_...' },
+];
+
+function splitTokens(raw) {
+  return (raw || '')
+    .split(/[\s,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function splitCommaList(raw) {
+  return (raw || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
 
 const CLI_GUIDES = {
   codex: {
@@ -97,8 +120,10 @@ function nextUniqueSlug(existing, baseSlug) {
   return `${baseSlug}-${n}`;
 }
 
-function agentOptions(cliAgents, agent) {
-  return cliAgents?.[agent]?.options || [];
+function agentOptions(cliAgents, agent, customCliByAgent = null) {
+  const fromCatalog = cliAgents?.[agent]?.options;
+  if (fromCatalog && fromCatalog.length > 0) return fromCatalog;
+  return customCliByAgent?.[agent]?.verified_options || [];
 }
 
 function uniqueModels(options, currentModel) {
@@ -130,20 +155,25 @@ export default function SettingsPage({
   openRouterModels,
   onRefreshOpenRouterModels,
   onScanCustomProviderModels,
+  onVerifyCustomCliAgent,
   onSaveSettings,
   busy,
 }) {
   const [personas, setPersonas] = useState([]);
   const [chair, setChair] = useState({ kind: 'api', provider: 'openrouter', model: '' });
   const [rounds, setRounds] = useState(2);
-  const [routing, setRouting] = useState({ mode: 'free', paid_enabled: false, automatic_fallback: false });
+  const [routing, setRouting] = useState({ mode: 'free', paid_enabled: false, paid_plan_only: false, automatic_fallback: false });
   const [discussionOptions, setDiscussionOptions] = useState({
     project_scale: 'individual',
     code_policy: 'none',
     plan_detail: 'auto',
   });
   const [customProviders, setCustomProviders] = useState([]);
+  const [customCliAgents, setCustomCliAgents] = useState([]);
   const [openCliGuide, setOpenCliGuide] = useState(false);
+  const [openDirectKeys, setOpenDirectKeys] = useState(false);
+  const [directPaidKeys, setDirectPaidKeys] = useState({ anthropic: '', openai: '', gemini: '', groq: '' });
+  const [clearDirectPaidKeys, setClearDirectPaidKeys] = useState({ anthropic: false, openai: false, gemini: false, groq: false });
   const [copiedCmd, setCopiedCmd] = useState('');
   const [openApiSection, setOpenApiSection] = useState(true);
   const [newFreeOpenRouterKey, setNewFreeOpenRouterKey] = useState('');
@@ -199,7 +229,202 @@ export default function SettingsPage({
         scan_error: '',
       }))
     );
+    setCustomCliAgents(
+      (settings.custom_cli_agents || []).map((ca) => ({
+        id: ca.id || '',
+        name: ca.name || ca.id || '',
+        command: ca.command || '',
+        argsText: (ca.args || []).join(' '),
+        helpArgsText: (ca.help_args || ['--help']).join(' '),
+        tokensText: (ca.required_help_tokens || []).join(', '),
+        prompt_mode: ca.prompt_mode || 'stdin',
+        model_flag: ca.model_flag || '',
+        effort_flag: ca.effort_flag || '',
+        output_mode: ca.output_mode || 'text',
+        modelsText: (ca.models || []).join(', '),
+        effortsText: (ca.efforts || []).join(', '),
+        default_model: ca.default_model || '',
+        install_hint: ca.install_hint || '',
+        login_hint: ca.login_hint || '',
+        installed: Boolean(ca.installed),
+        verified: Boolean(ca.verified),
+        needs_verification: Boolean(ca.needs_verification),
+        readonly_reason: ca.readonly_reason || '',
+        verified_at: ca.verified_at || '',
+        verified_options: ca.verified_options || [],
+        test_model: ca.default_model || (ca.models || [])[0] || '',
+        test_effort: (ca.efforts || [])[0] || 'default',
+        confirmed: false,
+        verifying: false,
+        verify_error: '',
+      }))
+    );
   }, [settings]);
+
+  const addCustomCliPreset = (preset) => {
+    setCustomCliAgents((prev) => {
+      const slug = nextUniqueSlug(prev, preset.id || 'custom-cli');
+      return [
+        ...prev,
+        {
+          id: slug,
+          name: slug === preset.id ? preset.name : `${preset.name} (${slug})`,
+          command: preset.command || '',
+          argsText: (preset.args || []).join(' '),
+          helpArgsText: (preset.help_args || ['--help']).join(' '),
+          tokensText: (preset.required_help_tokens || []).join(', '),
+          prompt_mode: preset.prompt_mode || 'stdin',
+          model_flag: preset.model_flag || '',
+          effort_flag: preset.effort_flag || '',
+          output_mode: preset.output_mode || 'text',
+          modelsText: (preset.models || []).join(', '),
+          effortsText: (preset.efforts || []).join(', '),
+          default_model: preset.default_model || '',
+          install_hint: preset.install_hint || '',
+          login_hint: preset.login_hint || '',
+          installed: false,
+          verified: false,
+          needs_verification: true,
+          readonly_reason: preset.template_notice || 'Henüz doğrulanmadı.',
+          verified_at: '',
+          verified_options: [],
+          test_model: preset.default_model || (preset.models || [])[0] || '',
+          test_effort: (preset.efforts || [])[0] || 'default',
+          confirmed: false,
+          verifying: false,
+          verify_error: '',
+        },
+      ];
+    });
+  };
+
+  const updateCustomCli = (index, patch) => {
+    setCustomCliAgents((prev) => prev.map((item, i) => (i === index ? { ...item, ...patch } : item)));
+  };
+
+  const removeCustomCli = (index) => {
+    setCustomCliAgents((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const serializeCustomClis = () =>
+    customCliAgents.map((ca) => {
+      const models = splitCommaList(ca.modelsText);
+      const efforts = splitCommaList(ca.effortsText);
+      return {
+        id: (ca.id || '').trim().toLowerCase(),
+        name: (ca.name || '').trim() || (ca.id || '').trim(),
+        command: (ca.command || '').trim(),
+        args: splitTokens(ca.argsText),
+        help_args: splitTokens(ca.helpArgsText || '--help'),
+        required_help_tokens: splitCommaList(ca.tokensText),
+        prompt_mode: ca.prompt_mode || 'stdin',
+        model_flag: (ca.model_flag || '').trim(),
+        effort_flag: (ca.effort_flag || '').trim(),
+        output_mode: ca.output_mode || 'text',
+        models,
+        efforts,
+        default_model: (ca.default_model || '').trim() || models[0] || '',
+        install_hint: (ca.install_hint || '').trim(),
+        login_hint: (ca.login_hint || '').trim(),
+      };
+    });
+
+  const buildFullSettingsPayload = () => {
+    const normalizedPersonas = personas.map((p) =>
+      p.kind === 'cli_agent'
+        ? {
+            name: p.name.trim(),
+            role: p.role.trim(),
+            kind: 'cli_agent',
+            agent: p.agent,
+            model: p.model.trim(),
+            reasoning_effort: p.reasoning_effort.trim(),
+          }
+        : {
+            name: p.name.trim(),
+            role: p.role.trim(),
+            provider: p.provider || 'openrouter',
+            model: p.model.trim(),
+          }
+    );
+    const normalizedChair =
+      chair.kind === 'cli_agent'
+        ? {
+            kind: 'cli_agent',
+            agent: chair.agent,
+            model: chair.model.trim(),
+            reasoning_effort: chair.reasoning_effort.trim(),
+          }
+        : {
+            kind: 'api',
+            provider: chair.provider || 'openrouter',
+            model: chair.model.trim(),
+          };
+    const normalizedCustomProviders = customProviders.map((cp) => {
+      const entry = {
+        id: (cp.id || '').trim().toLowerCase(),
+        name: (cp.name || '').trim() || (cp.id || '').trim(),
+        base_url: (cp.base_url || '').trim(),
+        default_model: (cp.default_model || '').trim(),
+        clear_api_key: Boolean(cp.clear_api_key),
+      };
+      if (cp.api_key && cp.api_key.trim()) {
+        entry.api_key = cp.api_key.trim();
+      }
+      return entry;
+    });
+    const payload = {
+      rounds: Number(rounds),
+      personas: normalizedPersonas,
+      chair: normalizedChair,
+      routing,
+      discussion_options: discussionOptions,
+      custom_providers: normalizedCustomProviders,
+      custom_cli_agents: serializeCustomClis(),
+    };
+    if (newFreeOpenRouterKey.trim()) {
+      payload.api_keys_update = { openrouter: newFreeOpenRouterKey.trim() };
+    }
+    const paidUpdates = {};
+    if (newPaidOpenRouterKey.trim()) {
+      paidUpdates.openrouter = newPaidOpenRouterKey.trim();
+    }
+    const clearPaid = [];
+    for (const prov of DIRECT_PROVIDERS) {
+      if (clearDirectPaidKeys[prov.id]) {
+        clearPaid.push(prov.id);
+      } else if (directPaidKeys[prov.id]?.trim()) {
+        paidUpdates[prov.id] = directPaidKeys[prov.id].trim();
+      }
+    }
+    if (Object.keys(paidUpdates).length > 0) {
+      payload.paid_api_keys_update = paidUpdates;
+    }
+    if (clearPaid.length > 0) {
+      payload.clear_paid_api_keys = clearPaid;
+    }
+    return payload;
+  };
+
+  const handleVerifyCustomCli = async (index) => {
+    const item = customCliAgents[index];
+    if (!item || !onVerifyCustomCliAgent || !item.confirmed) return;
+    updateCustomCli(index, { verifying: true, verify_error: '' });
+    try {
+      // Save full settings so other unsaved form edits are never wiped!
+      await onSaveSettings(buildFullSettingsPayload());
+      const models = splitCommaList(item.modelsText);
+      const efforts = splitCommaList(item.effortsText);
+      await onVerifyCustomCliAgent({
+        id: (item.id || '').trim().toLowerCase(),
+        model: (item.test_model || '').trim() || (item.default_model || '').trim() || models[0] || 'default',
+        effort: (item.test_effort || '').trim() || efforts[0] || 'default',
+        confirmed_by_user: true,
+      });
+    } catch (err) {
+      updateCustomCli(index, { verifying: false, verify_error: err?.message || 'Doğrulama başarısız.' });
+    }
+  };
 
   const copyCommand = async (cmd) => {
     try {
@@ -304,66 +529,13 @@ export default function SettingsPage({
   const handleSave = async () => {
     setSaving(true);
     try {
-      const normalizedPersonas = personas.map((p) =>
-        p.kind === 'cli_agent'
-          ? {
-              name: p.name.trim(),
-              role: p.role.trim(),
-              kind: 'cli_agent',
-              agent: p.agent,
-              model: p.model.trim(),
-              reasoning_effort: p.reasoning_effort.trim(),
-            }
-          : {
-              name: p.name.trim(),
-              role: p.role.trim(),
-              provider: p.provider || 'openrouter',
-              model: p.model.trim(),
-            }
-      );
-      const normalizedChair =
-        chair.kind === 'cli_agent'
-          ? {
-              kind: 'cli_agent',
-              agent: chair.agent,
-              model: chair.model.trim(),
-              reasoning_effort: chair.reasoning_effort.trim(),
-            }
-          : {
-              kind: 'api',
-              provider: chair.provider || 'openrouter',
-              model: chair.model.trim(),
-            };
-      const normalizedCustomProviders = customProviders.map((cp) => {
-        const entry = {
-          id: (cp.id || '').trim().toLowerCase(),
-          name: (cp.name || '').trim() || (cp.id || '').trim(),
-          base_url: (cp.base_url || '').trim(),
-          default_model: (cp.default_model || '').trim(),
-          clear_api_key: Boolean(cp.clear_api_key),
-        };
-        if (cp.api_key && cp.api_key.trim()) {
-          entry.api_key = cp.api_key.trim();
-        }
-        return entry;
-      });
-      const payload = {
-        rounds: Number(rounds),
-        personas: normalizedPersonas,
-        chair: normalizedChair,
-        routing,
-        discussion_options: discussionOptions,
-        custom_providers: normalizedCustomProviders,
-      };
-      if (newFreeOpenRouterKey.trim()) {
-        payload.api_keys_update = { openrouter: newFreeOpenRouterKey.trim() };
-      }
-      if (newPaidOpenRouterKey.trim()) {
-        payload.paid_api_keys_update = { openrouter: newPaidOpenRouterKey.trim() };
-      }
-      await onSaveSettings(payload);
+      await onSaveSettings(buildFullSettingsPayload());
       setNewFreeOpenRouterKey('');
       setNewPaidOpenRouterKey('');
+      setDirectPaidKeys({ anthropic: '', openai: '', gemini: '', groq: '' });
+      setClearDirectPaidKeys({ anthropic: false, openai: false, gemini: false, groq: false });
+    } catch {
+      /* toast handled by App; keep unsaved inputs intact */
     } finally {
       setSaving(false);
     }
@@ -376,6 +548,11 @@ export default function SettingsPage({
   const customByProv = Object.fromEntries(
     validCustomProviders.map((cp) => [`custom:${cp.id.trim().toLowerCase()}`, cp])
   );
+  const validCustomClis = customCliAgents.filter((ca) => (ca.id || '').trim().length > 0);
+  const customCliByAgent = Object.fromEntries(
+    validCustomClis.map((ca) => [`cli:${ca.id.trim().toLowerCase()}`, ca])
+  );
+  const cliPresets = settings?.custom_cli_presets || [];
   const filteredCatalog = openRouterModels
     .filter((m) => !modelSearch.trim() || `${m.id} ${m.name}`.toLowerCase().includes(modelSearch.trim().toLowerCase()))
     .slice(0, 30);
@@ -502,6 +679,284 @@ export default function SettingsPage({
               <ShieldCheck className="w-4 h-4 shrink-0 text-primary" />
               <span>Otomatik model/sağlayıcı geçişi kapalı. Kullanıcı onayı olmadan model değiştirilmez; arka planda sessiz kurulum yapılmaz.</span>
             </div>
+          </section>
+
+          {/* Ek Abonelik CLI Ajanları (Kod Yazmadan Ekle & Doğrula) */}
+          <section className="rounded-lg bg-surface-container-lowest border border-outline-variant p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3 flex-wrap">
+              <div>
+                <h2 className="text-headline-md text-on-surface inline-flex items-center gap-2">
+                  <Terminal className="w-4 h-4 text-primary" />
+                  <span>Ek Abonelik CLI Ajanları (Kod Yazmadan Ekle ve Doğrula)</span>
+                </h2>
+                <p className="text-body-sm text-on-surface-variant mt-0.5">
+                  Claude Code, Gemini CLI veya başka abonelikli CLI araçlarını kod yazmadan ekleyin. Önce komut varlığı denetlenir; salt okunur --help kanıtı ve aktif yazma kanarya testi geçmeden kurula alınmaz.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                {cliPresets.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => addCustomCliPreset(preset)}
+                    className="h-8 px-3 rounded border border-outline-variant bg-surface-container-lowest text-label-md text-on-surface hover:bg-surface-container-low inline-flex items-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{preset.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {customCliAgents.length === 0 ? (
+              <div className="rounded border border-dashed border-outline-variant bg-surface/40 px-4 py-3 text-body-sm text-on-surface-variant">
+                Henüz ek abonelik CLI ajanı tanımlanmadı. Yukarıdaki şablonlardan biriyle Claude Code, Gemini CLI veya kendi CLI aracınızı ekleyip makinenizde doğrulayabilirsiniz.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {customCliAgents.map((ca, idx) => (
+                  <div key={idx} className="rounded-lg border border-outline-variant bg-surface/50 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono text-mono-md text-on-surface font-semibold">
+                          cli:{ca.id || 'yeni'}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                            ca.installed
+                              ? 'bg-success-container text-on-success-container'
+                              : 'bg-warning-container text-on-warning-container'
+                          }`}
+                        >
+                          {ca.installed ? '1. Komut Bulundu' : '1. Komut Bulunamadı'}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                            ca.verified
+                              ? 'bg-success-container text-on-success-container'
+                              : 'bg-warning-container text-on-warning-container'
+                          }`}
+                        >
+                          {ca.verified
+                            ? `2. Doğrulandı (${(ca.verified_options || []).length} seçenek · kanarya geçti)`
+                            : '2. Doğrulama Gerekli'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeCustomCli(idx)}
+                        className="p-1.5 rounded text-error hover:bg-error-container"
+                        title="CLI ajanını sil"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    {(!ca.installed || ca.install_hint || ca.login_hint) && (
+                      <div className="rounded bg-surface-container-lowest border border-outline-variant px-3 py-2 text-[12px] text-on-surface-variant flex flex-wrap items-center gap-x-4 gap-y-1">
+                        {ca.install_hint && (
+                          <span className="inline-flex items-center gap-1.5">
+                            <span>Kurulum rehberi:</span>
+                            <code className="font-mono text-on-surface">{ca.install_hint}</code>
+                            <button
+                              type="button"
+                              onClick={() => copyCommand(ca.install_hint)}
+                              className="p-0.5 rounded hover:bg-surface-container-low"
+                              title="Kopyala"
+                            >
+                              {copiedCmd === ca.install_hint ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
+                            </button>
+                          </span>
+                        )}
+                        {ca.login_hint && (
+                          <span className="inline-flex items-center gap-1.5">
+                            <span>Oturum açma:</span>
+                            <code className="font-mono text-on-surface">{ca.login_hint}</code>
+                            <button
+                              type="button"
+                              onClick={() => copyCommand(ca.login_hint)}
+                              className="p-0.5 rounded hover:bg-surface-container-low"
+                              title="Kopyala"
+                            >
+                              {copiedCmd === ca.login_hint ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
+                            </button>
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-label-md text-on-surface-variant mb-1">Kimlik (slug)</label>
+                        <input
+                          value={ca.id}
+                          onChange={(e) => updateCustomCli(idx, { id: e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''), verified: false })}
+                          placeholder="claude"
+                          className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-label-md text-on-surface-variant mb-1">Görünen Ad</label>
+                        <input
+                          value={ca.name}
+                          onChange={(e) => updateCustomCli(idx, { name: e.target.value })}
+                          placeholder="Claude Code CLI"
+                          className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-label-md text-on-surface-variant mb-1">Komut / Çalıştırılabilir</label>
+                        <input
+                          value={ca.command}
+                          onChange={(e) => updateCustomCli(idx, { command: e.target.value, verified: false })}
+                          placeholder="claude"
+                          className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-label-md text-on-surface-variant mb-1">Salt Okunur Argümanlar (boşlukla ayrılmış)</label>
+                        <input
+                          value={ca.argsText}
+                          onChange={(e) => updateCustomCli(idx, { argsText: e.target.value, verified: false })}
+                          placeholder="-p --permission-mode plan"
+                          className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-label-md text-on-surface-variant mb-1">--help Doğrulama Belirteçleri (virgülle)</label>
+                        <input
+                          value={ca.tokensText}
+                          onChange={(e) => updateCustomCli(idx, { tokensText: e.target.value, verified: false })}
+                          placeholder="--permission-mode, plan"
+                          className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
+                      <div>
+                        <label className="block text-label-md text-on-surface-variant mb-1">Prompt Aktarımı</label>
+                        <select
+                          value={ca.prompt_mode}
+                          onChange={(e) => updateCustomCli(idx, { prompt_mode: e.target.value, verified: false })}
+                          className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-2.5 text-body-sm"
+                        >
+                          <option value="stdin">stdin (Önerilen)</option>
+                          <option value="arg">Tek argüman ({'{prompt}'})</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-label-md text-on-surface-variant mb-1">Model Bayrağı</label>
+                        <input
+                          value={ca.model_flag}
+                          onChange={(e) => updateCustomCli(idx, { model_flag: e.target.value, verified: false })}
+                          placeholder="--model"
+                          className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-label-md text-on-surface-variant mb-1">Model Listesi (virgülle)</label>
+                        <input
+                          value={ca.modelsText}
+                          onChange={(e) => {
+                            const list = splitCommaList(e.target.value);
+                            updateCustomCli(idx, {
+                              modelsText: e.target.value,
+                              default_model: list[0] || '',
+                              test_model: list.includes(ca.test_model) ? ca.test_model : (list[0] || ''),
+                              verified: false,
+                            });
+                          }}
+                          placeholder="sonnet, opus"
+                          className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-label-md text-on-surface-variant mb-1">Seviye Bayrağı (isteğe bağlı)</label>
+                        <input
+                          value={ca.effort_flag}
+                          onChange={(e) => updateCustomCli(idx, { effort_flag: e.target.value, verified: false })}
+                          placeholder="--effort"
+                          className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-label-md text-on-surface-variant mb-1">Seviyeler (isteğe bağlı)</label>
+                        <input
+                          value={ca.effortsText}
+                          onChange={(e) => {
+                            const list = splitCommaList(e.target.value);
+                            updateCustomCli(idx, {
+                              effortsText: e.target.value,
+                              test_effort: list.includes(ca.test_effort) ? ca.test_effort : (list[0] || 'default'),
+                              verified: false,
+                            });
+                          }}
+                          placeholder="boş = yok"
+                          className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-outline-variant flex items-center justify-between gap-3 flex-wrap">
+                      <label className="flex items-center gap-2 text-[12px] text-on-surface cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(ca.confirmed)}
+                          onChange={(e) => updateCustomCli(idx, { confirmed: e.target.checked })}
+                          className="rounded border-outline text-primary focus:ring-primary"
+                        />
+                        <span>Bu üçüncü taraf CLI’nin salt okunur bayraklarını ve makinemde izole kanarya testi çalıştırılmasını onaylıyorum.</span>
+                      </label>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {splitCommaList(ca.modelsText).length > 1 && (
+                          <select
+                            value={ca.test_model || splitCommaList(ca.modelsText)[0] || ''}
+                            onChange={(e) => updateCustomCli(idx, { test_model: e.target.value })}
+                            className="h-8 rounded border border-outline-variant bg-surface-container-lowest px-2 text-[12px] font-mono"
+                            title="Test edilecek model"
+                          >
+                            {splitCommaList(ca.modelsText).map((m) => (
+                              <option key={m} value={m}>{m}</option>
+                            ))}
+                          </select>
+                        )}
+                        {splitCommaList(ca.effortsText).length > 1 && (
+                          <select
+                            value={ca.test_effort || splitCommaList(ca.effortsText)[0] || 'default'}
+                            onChange={(e) => updateCustomCli(idx, { test_effort: e.target.value })}
+                            className="h-8 rounded border border-outline-variant bg-surface-container-lowest px-2 text-[12px]"
+                            title="Test edilecek düşünme seviyesi"
+                          >
+                            {splitCommaList(ca.effortsText).map((ef) => (
+                              <option key={ef} value={ef}>{ef}</option>
+                            ))}
+                          </select>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleVerifyCustomCli(idx)}
+                          disabled={!ca.confirmed || ca.verifying || busy || !ca.command.trim()}
+                          className="h-8 px-3 rounded bg-primary text-on-primary text-label-md font-medium hover:bg-blue-700 disabled:opacity-45 inline-flex items-center gap-1.5"
+                        >
+                          <CheckCircle2 className={`w-3.5 h-3.5 ${ca.verifying ? 'animate-spin' : ''}`} />
+                          <span>{ca.verifying ? 'Test Ediliyor…' : 'Kaydet, Test Et ve Doğrula'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {(ca.verify_error || ca.readonly_reason) && (
+                      <div className={`text-[12px] ${ca.verify_error ? 'text-error' : ca.verified ? 'text-success' : 'text-on-surface-variant'}`}>
+                        {ca.verify_error || ca.readonly_reason}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
 
           {/* Yerel ve Özel Sağlayıcılar (Ollama · LM Studio · OpenAI-Uyumlu) */}
@@ -736,7 +1191,7 @@ export default function SettingsPage({
                 const isCli = p.kind === 'cli_agent';
                 const isCustom = !isCli && isCustomProvider(p.provider);
                 const customEntry = isCustom ? customByProv[p.provider] : null;
-                const opts = isCli ? agentOptions(cliAgents, p.agent) : [];
+                const opts = isCli ? agentOptions(cliAgents, p.agent, customCliByAgent) : [];
                 const cliModels = isCli ? uniqueModels(opts, p.model) : [];
                 const cliEfforts = isCli ? uniqueEfforts(opts, p.model, p.reasoning_effort) : [];
                 const sourceValue = isCli ? p.agent : isCustom ? p.provider : 'api';
@@ -815,12 +1270,15 @@ export default function SettingsPage({
                                 model: target?.default_model || (isCustomProvider(p.provider) ? p.model : ''),
                               });
                             } else {
-                              const firstOpt = agentOptions(cliAgents, val)[0];
+                              const firstOpt = agentOptions(cliAgents, val)[0] || customCliByAgent[val]?.verified_options?.[0];
+                              const defaultEffort = isCustomCliAgent(val)
+                                ? (firstOpt?.effort || 'default')
+                                : (firstOpt?.effort || p.reasoning_effort || 'high');
                               updatePersona(idx, {
                                 kind: 'cli_agent',
                                 agent: val,
-                                model: firstOpt?.model || p.model,
-                                reasoning_effort: firstOpt?.effort || p.reasoning_effort || 'high',
+                                model: firstOpt?.model || (isCustomCliAgent(val) ? (customCliByAgent[val]?.default_model || '') : p.model),
+                                reasoning_effort: defaultEffort,
                               });
                             }
                           }}
@@ -829,6 +1287,15 @@ export default function SettingsPage({
                           <option value="api">OpenRouter / Yerleşik API</option>
                           <option value="codex">Codex CLI</option>
                           <option value="antigravity">Antigravity CLI</option>
+                          {validCustomClis.length > 0 && (
+                            <optgroup label="Ek Abonelik CLI Ajanları">
+                              {validCustomClis.map((ca) => (
+                                <option key={ca.id} value={`cli:${ca.id}`}>
+                                  {ca.name || ca.id}{ca.verified ? '' : ' (Doğrulanmadı)'}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
                           {validCustomProviders.length > 0 && (
                             <optgroup label="Yerel ve Özel Sağlayıcılar">
                               {validCustomProviders.map((cp) => (
@@ -876,7 +1343,7 @@ export default function SettingsPage({
                               className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm"
                             >
                               {cliEfforts.map((ef) => (
-                                <option key={ef} value={ef}>{ef}</option>
+                                <option key={ef} value={ef}>{ef === 'default' ? 'Varsayılan (seviye yok)' : ef}</option>
                               ))}
                             </select>
                           ) : (
@@ -925,7 +1392,7 @@ export default function SettingsPage({
               const isCli = chair.kind === 'cli_agent';
               const isCustom = !isCli && isCustomProvider(chair.provider);
               const customEntry = isCustom ? customByProv[chair.provider] : null;
-              const opts = isCli ? agentOptions(cliAgents, chair.agent) : [];
+              const opts = isCli ? agentOptions(cliAgents, chair.agent, customCliByAgent) : [];
               const cliModels = isCli ? uniqueModels(opts, chair.model) : [];
               const cliEfforts = isCli ? uniqueEfforts(opts, chair.model, chair.reasoning_effort) : [];
               const chairSourceVal = isCli ? chair.agent : isCustom ? chair.provider : 'api';
@@ -952,12 +1419,15 @@ export default function SettingsPage({
                             model: target?.default_model || (isCustomProvider(c.provider) ? c.model : ''),
                           }));
                         } else {
-                          const firstOpt = agentOptions(cliAgents, val)[0];
+                          const firstOpt = agentOptions(cliAgents, val)[0] || customCliByAgent[val]?.verified_options?.[0];
+                          const defaultEffort = isCustomCliAgent(val)
+                            ? (firstOpt?.effort || 'default')
+                            : (firstOpt?.effort || chair.reasoning_effort || 'high');
                           setChair({
                             kind: 'cli_agent',
                             agent: val,
-                            model: firstOpt?.model || chair.model,
-                            reasoning_effort: firstOpt?.effort || chair.reasoning_effort || 'high',
+                            model: firstOpt?.model || (isCustomCliAgent(val) ? (customCliByAgent[val]?.default_model || '') : chair.model),
+                            reasoning_effort: defaultEffort,
                           });
                         }
                       }}
@@ -1171,6 +1641,86 @@ export default function SettingsPage({
                       />
                       <span>Ücretli model çağrılarına açık izin ver</span>
                     </label>
+                  </div>
+
+                  {routing.mode === 'paid' && (
+                    <label className="flex items-start gap-2 text-[12px] text-on-surface-variant bg-surface-container-lowest border border-outline-variant rounded p-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(routing.paid_plan_only)}
+                        onChange={(e) => setRouting((r) => ({ ...r, paid_plan_only: e.target.checked }))}
+                        className="mt-0.5 rounded border-outline text-primary focus:ring-primary"
+                      />
+                      <span>
+                        <strong>Yalnızca Onaylı OpenRouter Plan Şablonu (`paid_plan_only`):</strong> Açıkken yalnızca onaylı OpenRouter plan modelleri çalışır. Doğrudan <strong>Anthropic / OpenAI / Gemini / Groq</strong> API anahtarlarını kullanmak için bu kutuyu kapalı tutun.
+                      </span>
+                    </label>
+                  )}
+
+                  {/* Collapsible Direct API Keys (Anthropic, OpenAI, Gemini, Groq) */}
+                  <div className="rounded-lg border border-outline-variant bg-surface-container-lowest overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setOpenDirectKeys((v) => !v)}
+                      className="w-full px-3.5 py-2.5 flex items-center justify-between text-label-lg text-on-surface hover:bg-surface-container-low/60"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <KeyRound className="w-4 h-4 text-primary" />
+                        <span>Doğrudan API Anahtarları (Anthropic · OpenAI · Gemini · Groq)</span>
+                      </span>
+                      {openDirectKeys ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                    </button>
+                    {openDirectKeys && (
+                      <div className="p-3.5 pt-2 border-t border-outline-variant space-y-3">
+                        <p className="text-[12px] text-on-surface-variant">
+                          Doğrudan sağlayıcı anahtarları <strong>Ücretli Katman</strong> ile birlikte açık ücretli çağrı izni verilerek çalışır. Anahtar kaydetmek ücretli çağrı iznini kendiliğinden açmaz; boş bırakılan alan mevcut anahtarı korur.
+                        </p>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          {DIRECT_PROVIDERS.map((prov) => {
+                            const status = settings?.paid_api_keys_status?.[prov.id];
+                            const markedClear = Boolean(clearDirectPaidKeys[prov.id]);
+                            return (
+                              <div key={prov.id}>
+                                <label className="block text-label-md text-on-surface-variant mb-1">
+                                  {prov.label}
+                                  {status?.has_key && !markedClear && (
+                                    <span className="ml-2 font-mono text-success">({status.masked})</span>
+                                  )}
+                                </label>
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="password"
+                                    value={directPaidKeys[prov.id] || ''}
+                                    onChange={(e) => {
+                                      setDirectPaidKeys((prev) => ({ ...prev, [prov.id]: e.target.value }));
+                                      setClearDirectPaidKeys((prev) => ({ ...prev, [prov.id]: false }));
+                                    }}
+                                    placeholder={status?.has_key ? 'Değiştirmek için girin (boşsa korunur)' : prov.placeholder}
+                                    className="flex-1 h-9 rounded border border-outline-variant bg-surface px-3 text-body-sm font-mono"
+                                  />
+                                  {status?.has_key && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setClearDirectPaidKeys((prev) => ({ ...prev, [prov.id]: !prev[prov.id] }));
+                                        setDirectPaidKeys((prev) => ({ ...prev, [prov.id]: '' }));
+                                      }}
+                                      className={`h-9 px-2.5 rounded border text-label-md ${
+                                        markedClear
+                                          ? 'border-error bg-error-container text-on-error-container'
+                                          : 'border-outline-variant bg-surface text-on-surface-variant'
+                                      }`}
+                                    >
+                                      {markedClear ? 'Silinecek' : 'Temizle'}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Model Library Preview */}

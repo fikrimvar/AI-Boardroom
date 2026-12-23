@@ -34,6 +34,7 @@ export default function NewSessionModal({
   const personas = settings?.personas || [];
   const chair = settings?.chair || {};
   const customProviders = settings?.custom_providers || [];
+  const customCliAgents = settings?.custom_cli_agents || [];
   const customByProvider = Object.fromEntries(
     customProviders.map((cp) => [cp.provider || `custom:${cp.id}`, cp])
   );
@@ -178,13 +179,13 @@ export default function NewSessionModal({
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-surface-container-lowest border border-outline-variant text-label-md"
             >
               <span className="font-semibold text-on-surface">{p.name}</span>
-              <span className="text-on-surface-variant">{sourceLabel(p, customProviders)}</span>
+              <span className="text-on-surface-variant">{sourceLabel(p, customProviders, customCliAgents)}</span>
               <span className="font-mono text-[11px] text-outline">{p.model}</span>
             </span>
           ))}
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-primary-container border border-primary-border text-label-md text-on-primary-container">
             <span className="font-semibold">Başkan</span>
-            <span>{sourceLabel(chair, customProviders)}</span>
+            <span>{sourceLabel(chair, customProviders, customCliAgents)}</span>
             <span className="font-mono text-[11px]">{chair.model}</span>
           </span>
         </div>

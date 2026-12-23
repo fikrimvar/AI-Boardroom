@@ -27,6 +27,13 @@ from ..agent_catalog import (
 from ..agent_transport import AgentCleanupError, AgentTransportError
 from ..cli_session import CliSession, CommandError
 from ..coding_handoff import launch_coding_handoff
+from ..custom_cli import (
+    CUSTOM_CLI_PRESETS,
+    compute_custom_cli_digest,
+    passive_custom_cli_catalog,
+    resolve_custom_cli_executable,
+    verify_custom_cli_profile,
+)
 from ..orchestrator import DEFAULT_MODELS, is_cli_agent_participant, is_managed_agent
 from ..plan_options import normalize_plan_options
 from ..process_console import DEFAULT_CONSOLE, ProcessConsole
@@ -145,7 +152,44 @@ def _masked_custom_providers(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def _masked_settings_view(cfg: dict[str, Any]) -> dict[str, Any]:
+def _masked_custom_cli_agents(
+    cfg: dict[str, Any],
+    *,
+    executable_resolver=resolve_custom_cli_executable,
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for entry in config.normalize_custom_cli_agents(cfg.get("custom_cli_agents")):
+        info = passive_custom_cli_catalog(entry, executable_resolver=executable_resolver)
+        out.append({
+            "id": entry["id"],
+            "agent": f"{config.CUSTOM_CLI_PREFIX}{entry['id']}",
+            "name": entry["name"],
+            "command": entry["command"],
+            "args": list(entry["args"]),
+            "help_args": list(entry["help_args"]),
+            "required_help_tokens": list(entry["required_help_tokens"]),
+            "prompt_mode": entry["prompt_mode"],
+            "model_flag": entry["model_flag"],
+            "effort_flag": entry["effort_flag"],
+            "output_mode": entry["output_mode"],
+            "models": list(entry["models"]),
+            "efforts": list(entry["efforts"]),
+            "default_model": entry["default_model"],
+            "install_hint": entry["install_hint"],
+            "login_hint": entry["login_hint"],
+            "installed": bool(info.get("available")),
+            "verified": bool(info.get("readonly_supported") and not info.get("needs_verification")),
+            "needs_verification": bool(info.get("needs_verification")),
+            "readonly_supported": bool(info.get("readonly_supported")),
+            "readonly_reason": info.get("readonly_reason") or "",
+            "verified_at": entry.get("verified_at") or "",
+            "verified_options": list(info.get("options") or []),
+            "error": info.get("error"),
+        })
+    return out
+
+
+def _masked_settings_view(cfg: dict[str, Any], *, custom_cli_resolver=resolve_custom_cli_executable) -> dict[str, Any]:
     free_keys = cfg.get("api_keys") or {}
     paid_keys = cfg.get("paid_api_keys") or {}
     return {
@@ -158,6 +202,8 @@ def _masked_settings_view(cfg: dict[str, Any]) -> dict[str, Any]:
         "discussion_options": normalize_plan_options(cfg.get("discussion_options")),
         "custom_models": deepcopy(cfg.get("custom_models") or []),
         "custom_providers": _masked_custom_providers(cfg),
+        "custom_cli_agents": _masked_custom_cli_agents(cfg, executable_resolver=custom_cli_resolver),
+        "custom_cli_presets": deepcopy(list(CUSTOM_CLI_PRESETS)),
         "api_keys_status": {
             p: {"has_key": bool((free_keys.get(p) or "").strip()), "masked": mask_api_key(free_keys.get(p))}
             for p in PROVIDERS
@@ -209,6 +255,8 @@ class BoardroomWebApp:
         catalog_saver=model_catalog.save_catalog,
         account_fetcher=account.fetch_account,
         custom_models_fetcher=api_transport.fetch_custom_provider_models,
+        custom_cli_verifier=verify_custom_cli_profile,
+        custom_cli_resolver=resolve_custom_cli_executable,
         handoff_launcher=launch_coding_handoff,
         directory_picker=None,
         static_dir: Path | None = None,
@@ -226,6 +274,8 @@ class BoardroomWebApp:
         self.catalog_saver = catalog_saver
         self.account_fetcher = account_fetcher
         self.custom_models_fetcher = custom_models_fetcher
+        self.custom_cli_verifier = custom_cli_verifier
+        self.custom_cli_resolver = custom_cli_resolver
         self.handoff_launcher = handoff_launcher
         self.directory_picker = directory_picker
         self.static_dir = static_dir if static_dir is not None else STATIC_DIR
@@ -236,11 +286,17 @@ class BoardroomWebApp:
         self._closed = False
         self._agents_cache: dict[str, dict[str, Any]] = {}
         self._agents_lock = threading.Lock()
+        self._settings_lock = threading.RLock()
 
         self.bridge = (
             agent_bridge
             if agent_bridge is not None
-            else AgentBridge(workspace_dir=self.workspace_dir, discoverer=agent_discoverer)
+            else AgentBridge(
+                workspace_dir=self.workspace_dir,
+                discoverer=agent_discoverer,
+                custom_cli_loader=lambda: config.custom_cli_agents_map(self.config_loader()),
+                custom_cli_resolver=custom_cli_resolver,
+            )
         )
         self.session = CliSession(
             lambda _event: None,
@@ -306,13 +362,26 @@ class BoardroomWebApp:
             snap["available_handoffs"] = {}
         return _sanitize(snap, self.session)
 
+    def _clear_agent_caches(self) -> None:
+        self.bridge.clear_catalog_cache()
+        with self._agents_lock:
+            self._agents_cache.clear()
+
     def _discover_agents(self, *, refresh: bool = False, agent: str | None = None) -> dict[str, dict[str, Any]]:
-        targets = (agent,) if agent else SUPPORTED_CLI_AGENTS
-        for name in targets:
-            if name not in SUPPORTED_CLI_AGENTS:
+        cfg = self.config_loader()
+        custom_map = config.custom_cli_agents_map(cfg)
+        if agent is not None:
+            if agent not in SUPPORTED_CLI_AGENTS and agent not in custom_map:
                 raise _http_error(400, "invalid_agent", "Desteklenmeyen CLI ajanı.")
+            targets: tuple[str, ...] = (agent,)
+        else:
+            targets = (*SUPPORTED_CLI_AGENTS, *sorted(custom_map.keys()))
         result: dict[str, dict[str, Any]] = {}
         for name in targets:
+            if config.is_custom_cli_agent(name):
+                # Passive inspection only — never auto-run unverified custom CLI commands.
+                result[name] = passive_custom_cli_catalog(custom_map[name], executable_resolver=self.custom_cli_resolver)
+                continue
             with self._agents_lock:
                 cached = None if refresh else self._agents_cache.get(name)
             if cached is not None:
@@ -425,9 +494,9 @@ class BoardroomWebApp:
             with self._agents_lock:
                 cached_agents = deepcopy(self._agents_cache)
             return {
-                "version": "2.4.0",
+                "version": "2.5.0",
                 "status": self._enriched_status(),
-                "settings": _masked_settings_view(cfg),
+                "settings": _masked_settings_view(cfg, custom_cli_resolver=self.custom_cli_resolver),
                 "preferences": _load_web_prefs(self.prefs_file),
                 "cli_agents": cached_agents,
                 "catalog_checked_at": catalog.get("checked_at", ""),
@@ -715,6 +784,16 @@ class BoardroomWebApp:
                 )
                 if not confirmed:
                     return {"result": _sanitize(res, self.session), "launched": False}
+                if target_agent not in SUPPORTED_CLI_AGENTS:
+                    raise _http_error(400, "invalid_handoff", "Kodlama devri yalnızca yerleşik Codex veya Antigravity CLI ile yapılabilir.")
+                handoff_model = str(body.get("model") or "").strip()
+                handoff_effort = str(body.get("reasoning_effort") or "").strip()
+                if handoff_model or handoff_effort:
+                    live_info = self._discover_agents(refresh=True, agent=target_agent)[target_agent]
+                    try:
+                        validate_agent_selection(target_agent, handoff_model, handoff_effort, catalog=live_info)
+                    except AgentCatalogError as exc:
+                        raise _http_error(400, exc.code, str(exc)) from None
                 selection = {
                     "agent": target_agent,
                     "model": body.get("model"),
@@ -826,129 +905,269 @@ class BoardroomWebApp:
 
         @app.get("/api/settings")
         def api_get_settings():
-            return _masked_settings_view(self.config_loader())
+            return _masked_settings_view(self.config_loader(), custom_cli_resolver=self.custom_cli_resolver)
 
         @app.put("/api/settings")
         def api_put_settings(body: dict[str, Any]):
             if self.session._busy():
                 raise _http_error(409, "session_busy", "Oturum sürerken kalıcı ayarlar değiştirilemez.")
-            current = deepcopy(self.config_loader())
+            with self._settings_lock:
+                current = deepcopy(self.config_loader())
 
-            if "rounds" in body:
-                rounds = body["rounds"]
-                if type(rounds) is not int or not 1 <= rounds <= 10:
-                    raise _http_error(400, "invalid_params", "Tur sayısı 1 ile 10 arasında olmalıdır.")
-                current["rounds"] = rounds
+                if "rounds" in body:
+                    rounds = body["rounds"]
+                    if type(rounds) is not int or not 1 <= rounds <= 10:
+                        raise _http_error(400, "invalid_params", "Tur sayısı 1 ile 10 arasında olmalıdır.")
+                    current["rounds"] = rounds
 
-            if "personas" in body:
-                personas = body["personas"]
-                if not isinstance(personas, list) or not personas:
-                    raise _http_error(400, "invalid_params", "En az bir katılımcı tanımlanmalıdır.")
-                issue = session_service.validate_participants(personas)
-                if issue is not None:
-                    raise _http_error(400, issue.code, issue.message)
-                current["personas"] = deepcopy(personas)
+                if "personas" in body:
+                    personas = body["personas"]
+                    if not isinstance(personas, list) or not personas:
+                        raise _http_error(400, "invalid_params", "En az bir katılımcı tanımlanmalıdır.")
+                    issue = session_service.validate_participants(personas)
+                    if issue is not None:
+                        raise _http_error(400, issue.code, issue.message)
+                    current["personas"] = deepcopy(personas)
 
-            if "chair" in body and isinstance(body["chair"], dict):
-                chair = body["chair"]
-                if chair.get("kind") == "cli_agent":
-                    current["chair"] = {
-                        "kind": "cli_agent",
-                        "agent": str(chair.get("agent") or ""),
-                        "model": str(chair.get("model") or ""),
-                        "reasoning_effort": str(chair.get("reasoning_effort") or ""),
+                if "chair" in body and isinstance(body["chair"], dict):
+                    chair = body["chair"]
+                    if chair.get("kind") == "cli_agent":
+                        current["chair"] = {
+                            "kind": "cli_agent",
+                            "agent": str(chair.get("agent") or ""),
+                            "model": str(chair.get("model") or ""),
+                            "reasoning_effort": str(chair.get("reasoning_effort") or "default"),
+                        }
+                    else:
+                        current.pop("chair", None)
+                        current["summary_provider"] = str(chair.get("provider") or current.get("summary_provider", "openrouter"))
+                        current["summary_model"] = str(chair.get("model") or current.get("summary_model", config.OPENROUTER_MODELS[0]))
+
+                if "routing" in body and isinstance(body["routing"], dict):
+                    merged_routing = {**deepcopy(config.DEFAULT_ROUTING), **(current.get("routing") or {})}
+                    for key in (
+                        "mode", "paid_enabled", "paid_plan_only", "automatic_fallback", "free_catalog_fallback",
+                        "free_interval_seconds", "paid_interval_seconds", "response_timeout_seconds",
+                    ):
+                        if key in body["routing"]:
+                            merged_routing[key] = body["routing"][key]
+                    current["routing"] = merged_routing
+
+                if "discussion_options" in body and isinstance(body["discussion_options"], dict):
+                    current["discussion_options"] = normalize_plan_options(body["discussion_options"])
+
+                if "custom_models" in body and isinstance(body["custom_models"], list):
+                    current["custom_models"] = deepcopy(body["custom_models"])
+
+                if "custom_providers" in body:
+                    raw_providers = body["custom_providers"]
+                    if not isinstance(raw_providers, list):
+                        raise _http_error(400, "invalid_params", "custom_providers bir liste olmalıdır.")
+                    existing_by_id = {
+                        entry["id"]: entry
+                        for entry in config.normalize_custom_providers(current.get("custom_providers"))
                     }
-                else:
-                    current.pop("chair", None)
-                    current["summary_provider"] = str(chair.get("provider") or current.get("summary_provider", "openrouter"))
-                    current["summary_model"] = str(chair.get("model") or current.get("summary_model", config.OPENROUTER_MODELS[0]))
-
-            if "routing" in body and isinstance(body["routing"], dict):
-                merged_routing = {**deepcopy(config.DEFAULT_ROUTING), **(current.get("routing") or {})}
-                for key in (
-                    "mode", "paid_enabled", "automatic_fallback", "free_catalog_fallback",
-                    "free_interval_seconds", "paid_interval_seconds", "response_timeout_seconds",
-                ):
-                    if key in body["routing"]:
-                        merged_routing[key] = body["routing"][key]
-                current["routing"] = merged_routing
-
-            if "discussion_options" in body and isinstance(body["discussion_options"], dict):
-                current["discussion_options"] = normalize_plan_options(body["discussion_options"])
-
-            if "custom_models" in body and isinstance(body["custom_models"], list):
-                current["custom_models"] = deepcopy(body["custom_models"])
-
-            if "custom_providers" in body:
-                raw_providers = body["custom_providers"]
-                if not isinstance(raw_providers, list):
-                    raise _http_error(400, "invalid_params", "custom_providers bir liste olmalıdır.")
-                existing_by_id = {
-                    entry["id"]: entry
-                    for entry in config.normalize_custom_providers(current.get("custom_providers"))
-                }
-                merged_entries = []
-                for item in raw_providers:
-                    if not isinstance(item, dict):
-                        raise _http_error(400, "invalid_params", "Her özel sağlayıcı kaydı bir nesne olmalıdır.")
-                    pid = str(item.get("id") or "").strip().lower()
-                    if pid.startswith(config.CUSTOM_PROVIDER_PREFIX):
-                        pid = pid[len(config.CUSTOM_PROVIDER_PREFIX):]
-                    clear_key = bool(item.get("clear_api_key"))
-                    incoming_key = str(item.get("api_key") or "").strip()
-                    existing_entry = existing_by_id.get(pid)
+                    merged_entries = []
+                    for item in raw_providers:
+                        if not isinstance(item, dict):
+                            raise _http_error(400, "invalid_params", "Her özel sağlayıcı kaydı bir nesne olmalıdır.")
+                        pid = str(item.get("id") or "").strip().lower()
+                        if pid.startswith(config.CUSTOM_PROVIDER_PREFIX):
+                            pid = pid[len(config.CUSTOM_PROVIDER_PREFIX):]
+                        clear_key = bool(item.get("clear_api_key"))
+                        incoming_key = str(item.get("api_key") or "").strip()
+                        existing_entry = existing_by_id.get(pid)
+                        try:
+                            incoming_url = config.normalize_custom_provider_url(str(item.get("base_url") or ""))
+                        except ValueError as exc:
+                            raise _http_error(400, "invalid_params", str(exc)) from None
+                        same_endpoint = bool(existing_entry and existing_entry.get("base_url") == incoming_url)
+                        if clear_key:
+                            effective_key = ""
+                        elif incoming_key:
+                            effective_key = incoming_key
+                        elif same_endpoint:
+                            effective_key = existing_entry.get("api_key", "")
+                        else:
+                            # base_url değiştiyse eski sunucunun API anahtarı yeni sunucuya taşınmaz.
+                            effective_key = ""
+                        merged_entries.append({
+                            "id": pid,
+                            "name": item.get("name", pid),
+                            "base_url": incoming_url,
+                            "api_key": effective_key,
+                            "default_model": item.get("default_model", ""),
+                        })
                     try:
-                        incoming_url = config.normalize_custom_provider_url(str(item.get("base_url") or ""))
+                        current["custom_providers"] = config.normalize_custom_providers(merged_entries, strict=True)
                     except ValueError as exc:
                         raise _http_error(400, "invalid_params", str(exc)) from None
-                    same_endpoint = bool(existing_entry and existing_entry.get("base_url") == incoming_url)
-                    if clear_key:
-                        effective_key = ""
-                    elif incoming_key:
-                        effective_key = incoming_key
-                    elif same_endpoint:
-                        effective_key = existing_entry.get("api_key", "")
-                    else:
-                        # base_url değiştiyse eski sunucunun API anahtarı yeni sunucuya taşınmaz.
-                        effective_key = ""
-                    merged_entries.append({
-                        "id": pid,
-                        "name": item.get("name", pid),
-                        "base_url": incoming_url,
-                        "api_key": effective_key,
-                        "default_model": item.get("default_model", ""),
-                    })
-                try:
-                    current["custom_providers"] = config.normalize_custom_providers(merged_entries, strict=True)
-                except ValueError as exc:
-                    raise _http_error(400, "invalid_params", str(exc)) from None
 
-            # API keys: never blank an existing key unless explicitly listed in clear_api_keys.
-            for field_in, clear_in, cfg_key in (
-                ("api_keys_update", "clear_api_keys", "api_keys"),
-                ("paid_api_keys_update", "clear_paid_api_keys", "paid_api_keys"),
-            ):
-                bucket = dict(current.get(cfg_key) or {})
-                clear_list = body.get(clear_in)
-                if isinstance(clear_list, list):
-                    for prov in clear_list:
-                        if prov in PROVIDERS:
-                            bucket[prov] = ""
-                updates = body.get(field_in)
-                if isinstance(updates, dict):
-                    for prov, val in updates.items():
-                        if prov not in PROVIDERS or not isinstance(val, str):
-                            continue
-                        cleaned = val.strip()
-                        if cleaned:
-                            bucket[prov] = cleaned
-                current[cfg_key] = bucket
+                cli_changed = False
+                if "custom_cli_agents" in body:
+                    raw_clis = body["custom_cli_agents"]
+                    if not isinstance(raw_clis, list):
+                        raise _http_error(400, "invalid_params", "custom_cli_agents bir liste olmalıdır.")
+                    existing_clis = {
+                        entry["id"]: entry
+                        for entry in config.normalize_custom_cli_agents(current.get("custom_cli_agents"))
+                    }
+                    sanitized_input = []
+                    for item in raw_clis:
+                        if not isinstance(item, dict):
+                            raise _http_error(400, "invalid_params", "Her özel CLI ajanı bir nesne olmalıdır.")
+                        # Never trust client-supplied verification fields!
+                        clean_item = {
+                            k: v for k, v in item.items()
+                            if k not in ("verified_digest", "verified_at", "verified_options")
+                        }
+                        sanitized_input.append(clean_item)
+                    try:
+                        normalized_clis = config.normalize_custom_cli_agents(sanitized_input, strict=True)
+                    except ValueError as exc:
+                        raise _http_error(400, "invalid_params", str(exc)) from None
+                    # Preserve server-side verification ONLY when the profile's canonical digest is unchanged.
+                    for entry in normalized_clis:
+                        prev = existing_clis.get(entry["id"])
+                        if prev and prev.get("verified_digest"):
+                            resolved = self.custom_cli_resolver(entry["command"])
+                            if resolved:
+                                try:
+                                    live_digest = compute_custom_cli_digest(entry, resolved)
+                                except OSError:
+                                    live_digest = ""
+                                if live_digest and live_digest == prev["verified_digest"]:
+                                    entry["verified_digest"] = prev["verified_digest"]
+                                    entry["verified_at"] = prev.get("verified_at", "")
+                                    entry["verified_options"] = deepcopy(prev.get("verified_options") or [])
+                    current["custom_cli_agents"] = normalized_clis
+                    cli_changed = True
 
-            self.config_saver(current)
-            with self.session._command_lock:
-                if not self.session._busy():
-                    self.session.settings = None
-            return _masked_settings_view(self.config_loader())
+                # API keys: never blank an existing key unless explicitly listed in clear_api_keys.
+                for field_in, clear_in, cfg_key in (
+                    ("api_keys_update", "clear_api_keys", "api_keys"),
+                    ("paid_api_keys_update", "clear_paid_api_keys", "paid_api_keys"),
+                ):
+                    bucket = dict(current.get(cfg_key) or {})
+                    clear_list = body.get(clear_in)
+                    if isinstance(clear_list, list):
+                        for prov in clear_list:
+                            if prov in PROVIDERS:
+                                bucket[prov] = ""
+                    updates = body.get(field_in)
+                    if isinstance(updates, dict):
+                        for prov, val in updates.items():
+                            if prov not in PROVIDERS or not isinstance(val, str):
+                                continue
+                            cleaned = val.strip()
+                            if cleaned:
+                                bucket[prov] = cleaned
+                    current[cfg_key] = bucket
+
+                self.config_saver(current)
+                if cli_changed:
+                    self._clear_agent_caches()
+                with self.session._command_lock:
+                    if not self.session._busy():
+                        self.session.settings = None
+                return _masked_settings_view(self.config_loader(), custom_cli_resolver=self.custom_cli_resolver)
+
+        @app.post("/api/custom-cli-agents/verify")
+        def api_verify_custom_cli_agent(body: dict[str, Any]):
+            if not isinstance(body, dict):
+                raise _http_error(400, "invalid_params", "İstek gövdesi nesne olmalıdır.")
+            confirmed = _strict_bool(body.get("confirmed_by_user"), "confirmed_by_user", default=False)
+            if not confirmed:
+                raise _http_error(
+                    400,
+                    "confirmation_required",
+                    "Üçüncü taraf CLI doğrulaması için açık kullanıcı onayı (confirmed_by_user=true) zorunludur.",
+                )
+            raw_id = str(body.get("id") or body.get("agent_id") or "").strip().lower()
+            if raw_id.startswith(config.CUSTOM_CLI_PREFIX):
+                raw_id = raw_id[len(config.CUSTOM_CLI_PREFIX):]
+            if not raw_id:
+                raise _http_error(400, "invalid_params", "Doğrulanacak CLI profili kimliği zorunludur.")
+            test_model = str(body.get("model") or "").strip()
+            test_effort = str(body.get("effort") or "").strip()
+
+            with self._settings_lock:
+                cfg_before = deepcopy(self.config_loader())
+                clis_before = config.normalize_custom_cli_agents(cfg_before.get("custom_cli_agents"))
+                profile = next((item for item in clis_before if item["id"] == raw_id), None)
+                if profile is None:
+                    raise _http_error(404, "custom_cli_missing", f"Özel CLI profili bulunamadı: {raw_id}. Önce kaydedin.")
+                profile_snapshot = deepcopy(profile)
+
+            def _revoke_verification() -> None:
+                with self._settings_lock:
+                    cfg_rev = deepcopy(self.config_loader())
+                    clis_rev = config.normalize_custom_cli_agents(cfg_rev.get("custom_cli_agents"))
+                    changed = False
+                    for item in clis_rev:
+                        if item["id"] == raw_id and (item.get("verified_digest") or item.get("verified_options")):
+                            item["verified_digest"] = ""
+                            item["verified_at"] = ""
+                            item["verified_options"] = []
+                            changed = True
+                    if changed:
+                        cfg_rev["custom_cli_agents"] = clis_rev
+                        self.config_saver(cfg_rev)
+                        self._clear_agent_caches()
+                        with self.session._command_lock:
+                            if not self.session._busy():
+                                self.session.settings = None
+
+            try:
+                result = self.custom_cli_verifier(
+                    profile_snapshot,
+                    test_model=test_model,
+                    test_effort=test_effort,
+                    executable_resolver=self.custom_cli_resolver,
+                )
+            except AgentCleanupError as exc:
+                _revoke_verification()
+                raise _http_error(409, exc.code, str(exc)) from None
+            except AgentTransportError as exc:
+                _revoke_verification()
+                raise _http_error(400, exc.code, str(exc)) from None
+            except Exception as exc:
+                _revoke_verification()
+                raise _http_error(500, "verification_failed", f"CLI doğrulaması tamamlanamadı ({type(exc).__name__}).") from None
+
+            with self._settings_lock:
+                cfg_now = deepcopy(self.config_loader())
+                clis_now = config.normalize_custom_cli_agents(cfg_now.get("custom_cli_agents"))
+                target = next((item for item in clis_now if item["id"] == raw_id), None)
+                if target is None:
+                    raise _http_error(409, "profile_changed", "Doğrulama sırasında profil silindi.")
+                resolved_now = self.custom_cli_resolver(target["command"])
+                if not resolved_now or compute_custom_cli_digest(target, resolved_now) != result["verified_digest"]:
+                    raise _http_error(409, "profile_changed", "Doğrulama sırasında profil veya CLI dosyası değişti; lütfen yeniden test edin.")
+                new_opt = result["verified_option"]
+                existing_opts = (
+                    list(target.get("verified_options") or [])
+                    if target.get("verified_digest") == result["verified_digest"]
+                    else []
+                )
+                if not any(o.get("model") == new_opt["model"] and o.get("effort") == new_opt["effort"] for o in existing_opts):
+                    existing_opts.append(new_opt)
+                target["verified_digest"] = result["verified_digest"]
+                target["verified_at"] = result["verified_at"]
+                target["verified_options"] = existing_opts
+                cfg_now["custom_cli_agents"] = clis_now
+                self.config_saver(cfg_now)
+                self._clear_agent_caches()
+                with self.session._command_lock:
+                    if not self.session._busy():
+                        self.session.settings = None
+                updated_settings = _masked_settings_view(self.config_loader(), custom_cli_resolver=self.custom_cli_resolver)
+
+            self.console.record("info", "custom-cli", f"{profile_snapshot['name']} doğrulandı ({new_opt['label']}).")
+            return {
+                "verification": result,
+                "settings": updated_settings,
+            }
 
         @app.post("/api/custom-providers/models")
         def api_custom_provider_models(body: dict[str, Any]):

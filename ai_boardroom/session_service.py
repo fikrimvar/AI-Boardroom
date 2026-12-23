@@ -12,11 +12,14 @@ import re
 from .config import (
     PAID_PLAN_MODELS,
     active_api_keys,
+    custom_cli_agents_map,
     custom_provider_endpoint_digest,
     custom_providers_map,
+    is_custom_cli_agent,
     is_custom_provider,
     is_loopback_url,
 )
+from .custom_cli import passive_custom_cli_catalog
 from .orchestrator import (
     DiscussionEngine,
     EXTERNAL_CHAIR_AGENTS,
@@ -100,7 +103,78 @@ def validate_participants(personas):
     return None
 
 
-def validate_session_routes(cfg, routes, *, allow_custom_remote=False, expected_custom_digests=None):
+def validate_custom_cli_roles(cfg, routes, *, expected_cli_digests=None, executable_resolver=None):
+    cli_roles = [
+        item for item in routes
+        if is_cli_agent_participant(item) and is_custom_cli_agent(item.get("agent"))
+    ]
+    if not cli_roles:
+        return None
+    cli_map = custom_cli_agents_map(cfg)
+    has_expected_scope = expected_cli_digests is not None
+    expected = expected_cli_digests if isinstance(expected_cli_digests, dict) else {}
+    for item in cli_roles:
+        agent_id = item["agent"]
+        profile = cli_map.get(agent_id)
+        if not isinstance(profile, dict):
+            return ValidationIssue(
+                "custom_cli_missing",
+                "Özel CLI ajanı bulunamadı",
+                f"Kayıtlı özel CLI ajanı bulunamadı: {agent_id}. Ayarlardan ekleyin veya rolü güncelleyin.",
+                open_settings=True,
+            )
+        info = (
+            passive_custom_cli_catalog(profile, executable_resolver=executable_resolver)
+            if callable(executable_resolver)
+            else passive_custom_cli_catalog(profile)
+        )
+        if not info.get("available"):
+            return ValidationIssue(
+                "cli_not_found",
+                "CLI komutu bulunamadı",
+                info.get("readonly_reason") or f"{profile['name']} komutu bulunamadı.",
+                open_settings=True,
+            )
+        if info.get("needs_verification") or not info.get("readonly_supported"):
+            return ValidationIssue(
+                "cli_agent_unverified",
+                "Özel CLI doğrulaması gerekli",
+                info.get("readonly_reason") or f"{profile['name']} için 'Test Et ve Doğrula' tamamlanmadan kurula alınamaz.",
+                open_settings=True,
+            )
+        if has_expected_scope and (agent_id not in expected or info.get("current_digest") != expected.get(agent_id)):
+            return ValidationIssue(
+                "custom_cli_changed",
+                "Özel CLI profili değişti",
+                f"{profile['name']} profili veya yürütülebilir dosyası oturum kaydından sonra değişmiş; güvenli devam için yeni oturum başlatın.",
+                open_settings=True,
+            )
+        model = str(item.get("model") or "").strip()
+        effort = str(item.get("reasoning_effort") or "default").strip() or "default"
+        matched = next(
+            (opt for opt in (info.get("options") or []) if opt.get("model") == model and (opt.get("effort") or "default") == effort),
+            None,
+        )
+        if matched is None:
+            return ValidationIssue(
+                "model_unavailable",
+                "Doğrulanmamış model seçimi",
+                f"{profile['name']} için seçilen model/seviye ({model} / {effort}) doğrulanmış seçenekler arasında değil.",
+                open_settings=True,
+            )
+    return None
+
+
+def validate_session_routes(cfg, routes, *, allow_custom_remote=False, expected_custom_digests=None,
+                            expected_cli_digests=None, custom_cli_resolver=None):
+    cli_issue = validate_custom_cli_roles(
+        cfg,
+        routes,
+        expected_cli_digests=expected_cli_digests,
+        executable_resolver=custom_cli_resolver,
+    )
+    if cli_issue is not None:
+        return cli_issue
     api_routes = [item for item in routes if not is_managed_agent(item)]
     if not api_routes:
         return None
@@ -216,6 +290,7 @@ def create_discussion_engine(project, personas, rounds, cfg, *, sessions_dir=Non
     session_path = new_session_dir(project, sessions_dir=sessions_dir)
     kwargs = dict(engine_kwargs)
     kwargs.setdefault("custom_providers", custom_providers_map(cfg))
+    kwargs.setdefault("custom_cli_agents", custom_cli_agents_map(cfg))
     return DiscussionEngine(
         project,
         personas,
@@ -278,7 +353,11 @@ def _prepare_restored_engine(state, source, cfg, *, sessions_dir, require_plan_a
     external_chair = None
     if is_managed_agent(chair):
         allowed = allow_cli_agents if is_cli_agent_participant(chair) else allow_external_chair
-        if not allowed or chair.get("agent") not in EXTERNAL_CHAIR_AGENTS:
+        agent_ok = (
+            chair.get("agent") in EXTERNAL_CHAIR_AGENTS
+            or (is_cli_agent_participant(chair) and is_custom_cli_agent(chair.get("agent")))
+        )
+        if not allowed or not agent_ok:
             return None, None, ValidationIssue(
                 "external_chair", "Harici başkan",
                 "Bu oturumu sürdürmek için harici başkanı destekleyen bağlı bir denetleyici gerekir.",
@@ -297,14 +376,17 @@ def _prepare_restored_engine(state, source, cfg, *, sessions_dir, require_plan_a
         "model": state.get("summary_model", cfg["summary_model"]),
     }
     api_personas = [p for p in personas if not is_managed_agent(p)]
+    cli_personas = [p for p in personas if is_cli_agent_participant(p)]
     pinned_routes = [
         {"provider": entry["provider"], "model": entry["route_model"]}
         for entry in state.get("role_models", {}).values()
     ]
-    routes = [*api_personas, *pinned_routes]
+    routes = [*api_personas, *pinned_routes, *cli_personas]
     if external_chair is None:
         routes.append(summary)
-    builtin_routes = [r for r in routes if not is_custom_provider(r.get("provider"))]
+    elif is_cli_agent_participant(external_chair):
+        routes.append(external_chair)
+    builtin_routes = [r for r in routes if not is_managed_agent(r) and not is_custom_provider(r.get("provider"))]
     if builtin_routes and state["usage_mode"] != cfg["routing"]["mode"]:
         return None, None, ValidationIssue(
             "layer_mismatch",
@@ -317,12 +399,14 @@ def _prepare_restored_engine(state, source, cfg, *, sessions_dir, require_plan_a
         routes,
         allow_custom_remote=allow_custom_remote,
         expected_custom_digests=state.get("custom_provider_digests"),
+        expected_cli_digests=state.get("custom_cli_digests") if isinstance(state.get("custom_cli_digests"), dict) else {},
     )
     if issue is not None:
         return None, None, issue
     options = normalize_plan_options(state.get("discussion_options"))
     kwargs = dict(engine_kwargs)
     kwargs.setdefault("custom_providers", custom_providers_map(cfg))
+    kwargs.setdefault("custom_cli_agents", custom_cli_agents_map(cfg))
     engine = DiscussionEngine(
         state["project"],
         personas,

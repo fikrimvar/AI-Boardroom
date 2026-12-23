@@ -100,7 +100,10 @@ def _participants(values, custom_map=None):
                     "Harici katılımcı yalnızca name, role, kind, agent ve isteğe bağlı model, reasoning_effort alanlarını içerebilir.",
                 )
             agent = _text(value.get("agent"), "agent")
-            if agent not in EXTERNAL_AGENTS:
+            if value["kind"] == "cli_agent":
+                if agent not in EXTERNAL_AGENTS and not config.is_custom_cli_agent(agent):
+                    raise CommandError("invalid_params", "CLI katılımcı agent alanı geçerli değil.")
+            elif agent not in EXTERNAL_AGENTS:
                 raise CommandError("invalid_params", "Harici katılımcı agent alanı codex veya antigravity olmalı.")
             person = {
                 "name": _text(value.get("name"), "name"),
@@ -295,9 +298,9 @@ class CliSession:
         api_people = [p for p in people if not is_managed_agent(p)]
         if external_chair is None:
             settings.update(summary_provider=moderator["provider"], summary_model=moderator["model"])
-            routes = [*api_people, moderator]
+            routes = [*people, moderator]
         else:
-            routes = api_people
+            routes = [*people, external_chair]
         _validate(session_service.validate_session_routes(settings, routes, allow_custom_remote=allow_custom_remote))
 
         engine = session_service.create_discussion_engine(

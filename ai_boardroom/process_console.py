@@ -70,9 +70,10 @@ def format_safe_command(args: list[str] | tuple[str, ...]) -> str:
         if _UUID_RE.fullmatch(part.strip()):
             safe_parts.append("[gizli-kimlik]")
             continue
+        if "\n" in part or "\r" in part or len(part) > 120:
+            safe_parts.append("[prompt]")
+            continue
         part = _redact_text(part)
-        if len(part) > 120:
-            part = part[:117] + "..."
         safe_parts.append(part)
     return " ".join(safe_parts)
 

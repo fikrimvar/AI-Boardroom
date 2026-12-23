@@ -1,17 +1,17 @@
 # AI-Boardroom
 
-**İnsan denetimli çoklu model müzakeresi, hibrit CLI/Yerel LLM kurulu ve resmî MCP karar platformu (`v2.4.0`)**
+**İnsan denetimli çoklu model müzakeresi, hibrit CLI/Yerel LLM kurulu ve resmî MCP karar platformu (`v2.5.0`)**
 
 > **Canlı Kullanım Demosu (YouTube · 3 dk):** https://youtu.be/zcrIvIhk6gw
 
-AI-Boardroom, yerel abonelikli kodlama ajanlarını (**Codex CLI** ve **Antigravity CLI**), yerel/özel OpenAI-uyumlu modelleri (**Ollama, LM Studio, vLLM, özel `base_url`**) ve **OpenRouter API modellerini** aynı tartışma masasında bir araya getiren masaüstü/web uygulaması ve resmî **MCP (`stdio`)** sunucusudur. Konuyu, uzmanlık rollerini, başkan seçimini ve tur sayısını siz belirlersiniz. Katılımcılar salt okunur sınır içinde gerekçeli görüşler sunar, birbirinin sorularını yanıtlar ve önerilere destek veya itiraz bildirir. Otomatik model/sağlayıcı geçişi varsayılan olarak kapalıdır; nihai plan yalnızca açık onayınızla üretilir ve sonrasında **Planı Kaydet**, **Planı Revize Et** veya açık onaylı **Kodlama Ajanına Devret** seçeneklerinden birini seçersiniz.
+AI-Boardroom, yerel abonelikli kodlama ajanlarını (**Codex CLI**, **Antigravity CLI** ve kod yazmadan eklenebilen **Ek Abonelik CLI Ajanları**), yerel/özel OpenAI-uyumlu modelleri (**Ollama, LM Studio, vLLM, Groq, OpenAI, özel `base_url`**) ve **OpenRouter / doğrudan API modellerini** aynı tartışma masasında bir araya getiren masaüstü/web uygulaması ve resmî **MCP (`stdio`)** sunucusudur. Konuyu, uzmanlık rollerini, başkan seçimini ve tur sayısını siz belirlersiniz. Katılımcılar salt okunur sınır içinde gerekçeli görüşler sunar, birbirinin sorularını yanıtlar ve önerilere destek veya itiraz bildirir. Otomatik model/sağlayıcı geçişi varsayılan olarak kapalıdır; nihai plan yalnızca açık onayınızla üretilir ve sonrasında **Planı Kaydet**, **Planı Revize Et** veya açık onaylı **Kodlama Ajanına Devret** seçeneklerinden birini seçersiniz.
 
-**v2.4.0 Öne Çıkan Özellikler:**
-- **Tek Adımda Sıfırdan Kurulum (`Kurulum.bat` / `install.sh`):** Python 3.12+, `.venv`, bağımlılıklar, modül sağlık testi, salt okunur CLI/Ollama durum kontrolü ve isteğe bağlı Windows masaüstü kısayolu tek betikle hazırlanır; makineye sessizce küresel araç kurulmaz.
-- **Yerel ve Özel OpenAI-Uyumlu Sağlayıcılar (`Ollama`, `LM Studio`, `vLLM`, 3./4. API Hesapları):** `Kurul ve Ayarlar` ekranından yerel veya uzak OpenAI-uyumlu sağlayıcı ekleyip modelleri tarayabilir; OpenRouter, Codex CLI ve Antigravity CLI ile **aynı hibrit kurulda** çalıştırabilirsiniz. Yerel loopback (`127.0.0.1` / `localhost`) çağrıları ücretsiz katman izni veya OpenRouter kotasına takılmaz; uzak özel sağlayıcılar için başlatma öncesi açık kullanıcı onayı istenir.
-- **4 Durumlu CLI Kurulum Yardımcısı:** `Kurul ve Ayarlar` üst şeridi Codex ve Antigravity için *CLI bulunamadı / Oturum açılması gerekiyor / Salt okunur çalışma doğrulanamadı / Kullanıma hazır* durumlarını ve kopyalanabilir resmî kurulum/oturum komutlarını gösterir.
-- **Modern Masaüstü / Web Arayüzü (`FastAPI + SSE + React/Tailwind + pywebview`):** Siyah konsol penceresi açmadan sessiz başlatma, yerel masaüstü ikonu, **Açık / Koyu / Sistem** tema desteği, taşınabilir/boyutlandırılabilir pencereler ve maskeli salt okunur **Süreç Konsolu**. *(Eski PyQt6 arayüzü `--qt` parametresiyle yedek olarak korunur.)*
-- **Resmî MCP `stdio` Sunucusu:** Codex ve Antigravity içinden aynı tartışma motorunu yönetmek için 17 araç, 3 gizlilik filtreli kaynak ve 2 istem sunar ([MCP_KURULUM.md](MCP_KURULUM.md)).
+**v2.5.0 Öne Çıkan Özellikler:**
+- **Kod Yazmadan Ek Abonelik CLI Ajanı Ekleme ve Doğrulama (`custom_cli_agents`):** `Kurul ve Ayarlar` ekranından **Claude Code CLI**, **Gemini CLI** veya gelecekteki herhangi bir abonelikli CLI aracını şablonla ekleyebilirsiniz. Sistem önce komut varlığını kontrol eder, eksikse kopyalanabilir resmî kurulum/oturum rehberi gösterir (sıfır sessiz kurulum), ardından açık onayınızla **3 aşamalı doğrulama** (`--help` salt okunur bayrak kanıtı + izole bağlantı testi + aktif olumsuz yazma kanarya testi) ve dosya `SHA-256` özeti kilidi uygulayarak kurula açar.
+- **Doğrudan API Anahtarları Paneli (`Anthropic · OpenAI · Gemini · Groq`) & Açık `paid_plan_only` Seçimi:** Modern arayüzden doğrudan Claude API (`sk-ant-...`), OpenAI, Gemini ve Groq anahtarlarınızı maskeli olarak ekleyip temizleyebilir; OpenRouter kullanmak istemediğinizde doğrudan sağlayıcı hesabınızla çalışabilirsiniz.
+- **Tek Adımda Sıfırdan Kurulum (`Kurulum.bat` / `install.sh`) & Yerel LLM (`Ollama` / `LM Studio`):** Python 3.12+, `.venv`, bağımlılıklar ve sağlık kontrolü tek betikle hazırlanır; yerel loopback modeller OpenRouter kotasından bağımsız olarak hibrit kurulda çalışır.
+- **Modern Masaüstü / Web Arayüzü (`FastAPI + SSE + React/Tailwind + pywebview`):** Sessiz başlatma, yerel masaüstü ikonu, **Açık / Koyu / Sistem** tema desteği, taşınabilir/boyutlandırılabilir pencereler ve maskeli salt okunur **Süreç Konsolu**. *(Eski PyQt6 arayüzü `--qt` parametresiyle yedek olarak korunur.)*
+- **Resmî MCP `stdio` Sunucusu:** Codex, Antigravity, Claude Desktop, Cursor ve Windsurf gibi MCP uyumlu istemcilerden aynı tartışma motorunu yönetmek için 17 araç, 3 gizlilik filtreli kaynak ve 2 istem sunar ([MCP_KURULUM.md](MCP_KURULUM.md)).
 
 ---
 
@@ -116,23 +116,38 @@ Güçlü yerel bilgisayarınızda internet/API maliyeti olmadan çalışmak veya
 4. Katılımcılarda dilediğiniz rolleri **OpenRouter API**, **Yerel/Özel Sağlayıcı**, **Codex CLI** veya **Antigravity CLI** olarak karma (hibrit) biçimde atayıp **Ayarları Kaydet**’e basın.
 5. Otomatik model/sağlayıcı geçişi varsayılan olarak kapalıdır; hiçbir model onayınız olmadan değiştirilmez.
 
-### Senaryo D — Codex veya Antigravity İçinden MCP Sunucusu Olarak Kullanma
+### Senaryo D — Claude, Groq, OpenAI, Gemini ve Diğer Hesapları Ekleme (Somut Örnekler)
 
-AI-Boardroom’u masaüstü penceresi açmadan doğrudan **Codex** veya **Antigravity** sohbetinizin içinden yönetmek için MCP sunucusunu ekleyin. Adım adım komutlar, `config.toml` / `mcp_config.json` örnekleri ve sorun giderme için [MCP_KURULUM.md](MCP_KURULUM.md) kılavuzuna bakın.
+| Kullanmak İstediğiniz Hesap | Hangi Bölüm? | Somut Ayarlar |
+| --- | --- | --- |
+| **Claude Pro / Max (Claude Code CLI)** | **Ek Abonelik CLI Ajanları** → `+ Claude Code CLI (Şablon)` | Komut `claude` → makinenizde kurulum/oturum sonrası onay kutusunu işaretleyip **Kaydet, Test Et ve Doğrula**’ya basın *(şablon makinenizde canlı doğrulanana kadar kurula alınmaz)*. |
+| **Gemini CLI aboneliği** | **Ek Abonelik CLI Ajanları** → `+ Gemini CLI (Şablon)` | Komut `gemini` → oturum açtıktan sonra **Kaydet, Test Et ve Doğrula**’ya basın. |
+| **Claude Desktop / Cursor / Windsurf (IDE)** | **MCP Sunucusu** | [MCP_KURULUM.md](MCP_KURULUM.md) içindeki `mcpServers` JSON bloğunu istemcinize ekleyerek oturumları standart MCP `stdio` araçlarıyla yönetebilirsiniz *(harici `kind="external"` ajan kimliği şu an yerleşik `codex`/`antigravity` ile sınırlıdır)*. |
+| **Anthropic (Claude API · `sk-ant-...`)** | **Doğrudan API Anahtarları** | Ücretli katmanı ve açık ücretli çağrı iznini açın (`paid_plan_only` kapalı), Anthropic anahtarınızı girip Kaynak = `OpenRouter / Yerleşik API` → Sağlayıcı = `anthropic` seçin. |
+| **Groq API (`gsk_...`)** | **Yerel ve Özel Sağlayıcılar** → `+ Özel OpenAI-Uyumlu` *(veya Doğrudan API)* | Base URL: `https://api.groq.com/openai/v1`, API anahtarı: `gsk_...` → **Modelleri Tara** → Kaydet. |
+| **OpenAI API (`sk-...`)** | **Yerel ve Özel Sağlayıcılar** *(veya Doğrudan API)* | Base URL: `https://api.openai.com/v1`, API anahtarı: `sk-...` → **Modelleri Tara** → Kaydet. |
+| **Ollama / LM Studio (Yerel)** | **Yerel ve Özel Sağlayıcılar** → 1 tık şablon | Ollama: `http://127.0.0.1:11434/v1` · LM Studio: `http://127.0.0.1:1234/v1` (API anahtarı gerekmez). |
+
+> **Anahtar Saklama ve Temizleme Notu:** API anahtarları yerel `~/.yz_panel/config.json` dosyasında saklanır ve ayar kaydedilirken `~/.yz_panel/backups/` altında otomatik yedek alınır. Arayüzden bir anahtarı **Temizle** ile kaldırdığınızda etkin `config.json` güncellenir; eski yedek dosyalarını da temizlemek isterseniz `~/.yz_panel/backups/` klasörünü el ile silebilirsiniz.
+
+### Senaryo E — Codex, Antigravity, Claude Desktop veya Cursor İçinden MCP Olarak Kullanma
+
+AI-Boardroom’u masaüstü penceresi açmadan doğrudan IDE/ajan sohbetinizin içinden yönetmek için MCP sunucusunu ekleyin. Adım adım komutlar, `config.toml` / `mcp_config.json` / `mcpServers` örnekleri ve sorun giderme için [MCP_KURULUM.md](MCP_KURULUM.md) kılavuzuna bakın.
 
 ---
 
 ## Sağlayıcı ve Ajan Destek Matrisi
 
-| Sağlayıcı / Platform | v2.4.0 Durumu | Notlar |
+| Sağlayıcı / Platform | v2.5.0 Durumu | Notlar |
 | --- | --- | --- |
-| **Codex CLI** | Tam destek | Canlı model/düşünme keşfi, `--sandbox read-only`, 4 durumlu kurulum rehberi, açık onaylı kodlama devri |
-| **Antigravity CLI (`agy`)** | Tam destek | Canlı model/düşünme keşfi, `--mode plan --sandbox`, 4 durumlu kurulum rehberi, açık onaylı kodlama devri |
-| **Yerel LLM (`Ollama`, `LM Studio`, `vLLM`)** | Tam destek (`v2.4.0`) | `custom:<id>` ile sıfır API anahtarlı loopback çalışma, `/v1/models` tarama, hibrit kurulda tam uyum |
-| **3./4. Özel OpenAI-Uyumlu API Uç Noktaları** | Tam destek (`v2.4.0`) | Özel `base_url` + maskeli anahtar, yönlendirmesiz HTTP güvenliği, uzak çağrı açık onayı, SHA-256 uç nokta özeti |
+| **Codex CLI** | Tam destek (doğrulandı) | Canlı model/düşünme keşfi, `--sandbox read-only`, 4 durumlu kurulum rehberi, açık onaylı kodlama devri |
+| **Antigravity CLI (`agy`)** | Tam destek (doğrulandı) | Canlı model/düşünme keşfi, `--mode plan --sandbox`, 4 durumlu kurulum rehberi, açık onaylı kodlama devri |
+| **Ek Abonelik CLI Ajanları (`Claude Code`, `Gemini CLI`, Özel CLI)** | Deklaratif Ekleme & Doğrulama (`v2.5.0`) | Kod yazmadan arayüzden eklenir; `--help` salt okunur kanıtı + aktif yazma kanarya testi + `SHA-256` dosya özeti kilidi geçmeden kurula alınmaz *(şablonlar kullanıcı makinesinde canlı doğrulanır; kodlama devri yerleşik Codex/Antigravity ile sınırlıdır)* |
+| **Yerel LLM (`Ollama`, `LM Studio`, `vLLM`)** | Tam destek | `custom:<id>` ile sıfır API anahtarlı loopback çalışma, `/v1/models` tarama, hibrit kurulda tam uyum |
+| **Özel OpenAI-Uyumlu Uç Noktalar (`Groq`, `OpenAI`, vb.)** | Tam destek | Özel `base_url` + maskeli anahtar, yönlendirmesiz HTTP güvenliği, uzak çağrı açık onayı, `SHA-256` uç nokta özeti |
+| **Doğrudan API (`Anthropic Claude`, `OpenAI`, `Gemini`, `Groq`)** | Tam destek (`v2.5.0`) | Modern Web arayüzünde maskeli anahtar yönetimi, açık ücretli çağrı izni ve `paid_plan_only` seçimi |
 | **OpenRouter API** | Tam destek | Ücretsiz ve ücretli katman, canlı katalog, bakiye/kota takibi, token tavanı yönetimi |
-| **OpenAI / Anthropic / Gemini / Groq (Doğrudan API)** | Çekirdek + Özel Uç Nokta | OpenAI-uyumlu uç noktalar `custom:<id>` ile hemen kullanılabilir; yerleşik çoklu anahtar arayüzü sonraki sürümde |
-| **Ek CLI Ajanları (Claude Code, Gemini CLI) ve Çoklu CLI Hesabı** | Planlandı (`v2.5.0`) | Adaptör mimarisi hazır; canlı ortam doğrulamasıyla birlikte eklenecek ([YOL_HARITASI.md](YOL_HARITASI.md)) |
+| **IDE İçi MCP (`Claude Desktop`, `Cursor`, `Windsurf`, `Codex`, `Antigravity`)** | Resmî MCP `stdio` | 17 araç, 3 kaynak, 2 istem ([MCP_KURULUM.md](MCP_KURULUM.md)) |
 
 ---
 
@@ -205,7 +220,7 @@ ai_boardroom/web/static/  Derlenmiş React/Tailwind arayüzü (Node.js gerektirm
 ai_boardroom/ui/       PyQt6 yedek masaüstü arayüzü (--qt)
 frontend/              React 19 + Vite + Tailwind arayüz kaynak kodu
 design/stitch/         Modern arayüz tasarım sistemi rehberi (DESIGN.md)
-tests/                 273 çevrimdışı birim/entegrasyon testi ve gui_smoke.py
+tests/                 281 çevrimdışı birim/entegrasyon testi ve gui_smoke.py
 tools/                 Windows kısayol betiği, doküman görselleri ve açık --run canlı testleri
 ```
 

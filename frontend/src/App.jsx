@@ -518,8 +518,23 @@ export default function App() {
       const updated = await apiRequest('/api/settings', { method: 'PUT', body: payload });
       setSettings(updated);
       notify('Ayarlar kalıcı olarak kaydedildi.', 'success');
+      return updated;
     } catch (err) {
       notify(err.message, 'error');
+      throw err;
+    }
+  };
+
+  const handleVerifyCustomCliAgent = async (payload) => {
+    try {
+      const res = await apiRequest('/api/custom-cli-agents/verify', { method: 'POST', body: payload });
+      if (res?.settings) setSettings(res.settings);
+      refreshAgents(false);
+      notify('Özel CLI ajanı salt okunur kanarya ve bağlantı testinden geçti.', 'success');
+      return res;
+    } catch (err) {
+      notify(err.message, 'error');
+      throw err;
     }
   };
 
@@ -627,6 +642,7 @@ export default function App() {
             openRouterModels={openRouterModels}
             onRefreshOpenRouterModels={handleRefreshOpenRouterModels}
             onScanCustomProviderModels={handleScanCustomProviderModels}
+            onVerifyCustomCliAgent={handleVerifyCustomCliAgent}
             onSaveSettings={handleSaveSettings}
             busy={busy}
           />

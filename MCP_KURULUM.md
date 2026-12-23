@@ -1,4 +1,4 @@
-# AI-Boardroom v2.3.0 — MCP Kurulum ve Bağlantı Kılavuzu
+# AI-Boardroom v2.5.0 — MCP Kurulum ve Bağlantı Kılavuzu
 
 AI-Boardroom MCP sunucusu resmî Python `mcp` SDK’sı (`>=2.4.0,<3`) ile yerel **`stdio`** taşıması üzerinden çalışır. `stdout` yalnızca JSON-RPC 2.0 protokol çerçevelerine ayrılır; tüm tanı ve günlük çıktıları `stderr`’e yazılır.
 
@@ -61,7 +61,33 @@ Eşdeğer `mcp_config.json` kaydı:
 
 ---
 
-## 4. Temel Güvenlik ve Onay İlkeleri
+## 4. Claude Desktop, Claude Code, Cursor ve Windsurf (Standart MCP `stdio` İstemcileri)
+
+AI-Boardroom standart **MCP `stdio`** protokolünü konuştuğu için yalnızca Codex ve Antigravity ile değil, MCP destekleyen diğer IDE ve abonelik uygulamalarıyla da **kod yazmadan** çalışır.
+
+İlgili uygulamanızın MCP yapılandırma dosyasına (ör. Claude Desktop `claude_desktop_config.json`, Cursor `.cursor/mcp.json` veya Windsurf MCP ayarları) aşağıdaki standart `mcpServers` bloğunu ekleyin:
+
+```json
+{
+  "mcpServers": {
+    "ai-boardroom": {
+      "command": "<repo-yolu>/.venv/Scripts/python.exe",
+      "args": ["-m", "ai_boardroom.mcp_server", "--workspace-dir", "."],
+      "env": {
+        "PYTHONPATH": "<repo-yolu>"
+      }
+    }
+  }
+}
+```
+
+*(macOS/Linux’ta `command` alanı `<repo-yolu>/.venv/bin/python` olur.)*
+
+> **Doğrulama notu:** Bu makinede canlı MCP uçtan uca testleri **Codex** ve **Antigravity** üzerinde yapılmıştır; diğer istemciler aynı standart MCP `stdio` sözleşmesiyle bağlanır ve kendi istemcinizde bağlantı testi ile doğrulanmalıdır.
+
+---
+
+## 5. Temel Güvenlik ve Onay İlkeleri
 
 - Otomatik model/sağlayıcı değişimi (`allow_fallback`) ve ücretli API çağrısı (`allow_paid`) varsayılan olarak **kapalıdır**.
 - Tüm katılımcılar ve Başkan yerel CLI ajanlarından (`codex` / `antigravity`) veya harici istemciden seçildiğinde **OpenRouter API anahtarı gerekmez**.

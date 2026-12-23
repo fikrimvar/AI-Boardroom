@@ -21,7 +21,7 @@ from .session_log import (PLAN_BODY_HEADING, PLAN_REVIEW_HEADING, PLAN_SECTION_T
 from . import routing
 from .config import (OPENROUTER_MODELS, PAID_PLAN_CRITIC, PAID_PLAN_MODELS, PAID_PLAN_SONNET,
                      PLAN_ASTRA, PLAN_FABLE, PLAN_HAIKU, PLAN_MUSE_EMBER, PLAN_NEON, PLAN_OPUS, PLAN_SOL,
-                     custom_provider_endpoint_digest, is_custom_provider, is_loopback_url)
+                     custom_provider_endpoint_digest, is_custom_cli_agent, is_custom_provider, is_loopback_url)
 from .negotiation import (DECISION_IDS_RE, META_BLOCK_MARKER, META_KEYS, META_LINE_RE,
                           META_REFERENCE_PREFIX, META_SEPARATOR_RE, META_VALUE_PARTS, QUESTION_IDS_RE,
                           answer_records, build_evidence_report, context_excerpt, decision_assessments,
@@ -103,7 +103,10 @@ def validate_external_participant_definition(persona):
     if "provider" in persona and (is_cli_agent_participant(persona) or persona.get("provider") is not None):
         raise ValueError("Harici katılımcı provider alanı içeremez.")
     agent = persona.get("agent")
-    if agent not in EXTERNAL_AGENTS:
+    if is_cli_agent_participant(persona):
+        if agent not in EXTERNAL_AGENTS and not is_custom_cli_agent(agent):
+            raise ValueError("Geçersiz CLI katılımcı ajanı.")
+    elif agent not in EXTERNAL_AGENTS:
         raise ValueError("Geçersiz harici katılımcı ajanı.")
     for field, limit in (("model", 160), ("reasoning_effort", 64)):
         value = persona.get(field)
@@ -184,7 +187,7 @@ class DiscussionEngine:
                  summary_provider=None, summary_model=None, session_path=None,
                  routing_config=None, catalog_loader=None, pacer=None, request_runner=None, quota_loader=None,
                  discussion_options=None, require_plan_approval=False, callbacks=None, *, external_chair=None, chair=None,
-                 custom_providers=None):
+                 custom_providers=None, custom_cli_agents=None):
         if chair is not None:
             if is_managed_agent(chair):
                 external_chair = chair
@@ -210,6 +213,7 @@ class DiscussionEngine:
         self.plan_format_note = ""
         self.api_keys = dict(api_keys)
         self.custom_providers = deepcopy(custom_providers or {})
+        self.custom_cli_agents = deepcopy(custom_cli_agents or {})
         self.pending_user_msgs = pending_user_msgs if pending_user_msgs is not None else queue.Queue()
         self.callbacks = callbacks or DiscussionCallbacks()
         self.chair = managed_chair or {"provider": summary_provider, "model": summary_model}
@@ -325,6 +329,12 @@ class DiscussionEngine:
                 custom_secrets.append(info["api_key"])
             if info.get("base_url"):
                 custom_secrets.append(info["base_url"])
+        for info in self.custom_cli_agents.values():
+            if not isinstance(info, dict):
+                continue
+            cmd = str(info.get("command") or "").strip()
+            if cmd and ("/" in cmd or "\\" in cmd):
+                custom_secrets.append(cmd)
         return (*self.api_keys.values(), *custom_secrets, *local_agent_secrets(self.session_path))
 
     def _custom_provider_digests(self):
@@ -345,6 +355,20 @@ class DiscussionEngine:
                     digests[prov] = custom_provider_endpoint_digest(info["base_url"])
                 except ValueError:
                     pass
+        return digests
+
+    def _custom_cli_digests(self):
+        used = {
+            p.get("agent") for p in self.personas
+            if is_cli_agent_participant(p) and is_custom_cli_agent(p.get("agent"))
+        }
+        if is_cli_agent_participant(self.chair) and is_custom_cli_agent(self.chair.get("agent")):
+            used.add(self.chair["agent"])
+        digests = {}
+        for agent_id in sorted(used):
+            info = self.custom_cli_agents.get(agent_id)
+            if isinstance(info, dict) and info.get("verified_digest"):
+                digests[agent_id] = str(info["verified_digest"])
         return digests
 
     def _provider_label(self, prov):
@@ -399,6 +423,7 @@ class DiscussionEngine:
                 "catalog_checked_at": self.route_policy.catalog_checked_at,
                 "role_models": self.role_models, "free_quota": self.free_quota,
                 "custom_provider_digests": self._custom_provider_digests(),
+                "custom_cli_digests": self._custom_cli_digests(),
             }, secrets=self.export_secrets())
 
     def export_snapshot(self):

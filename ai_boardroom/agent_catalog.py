@@ -25,6 +25,8 @@ from .agent_transport import (
     terminate_process_tree,
     _Win32JobObject,
 )
+from .config import is_custom_cli_agent
+from .custom_cli import passive_custom_cli_catalog, resolve_custom_cli_executable
 
 
 SUPPORTED_CLI_AGENTS = ("codex", "antigravity")
@@ -35,7 +37,7 @@ class AgentCatalogError(AgentTransportError):
         super().__init__(code, message, retryable=False)
 
 
-def find_agent_executable(agent: str) -> str | None:
+def find_agent_executable(agent: str, *, custom_cli_profiles: dict | None = None) -> str | None:
     if agent == "codex":
         found = shutil.which("codex.exe") or shutil.which("codex.cmd") or shutil.which("codex")
         if not found and os.environ.get("APPDATA"):
@@ -50,6 +52,10 @@ def find_agent_executable(agent: str) -> str | None:
             if candidate.is_file():
                 found = str(candidate)
         return found
+    if is_custom_cli_agent(agent) and isinstance(custom_cli_profiles, dict):
+        profile = custom_cli_profiles.get(agent)
+        if isinstance(profile, dict):
+            return resolve_custom_cli_executable(profile.get("command") or "")
     return None
 
 
@@ -263,8 +269,15 @@ def discover_agent_catalog(
     command_runner=_run_probe,
     codex_loader=_fetch_codex_app_server_models,
     cancel_event: threading.Event | None = None,
+    custom_cli_profiles: dict | None = None,
 ) -> dict:
     """Discover live CLI availability, auth, read-only boundary, and model/effort options."""
+    if is_custom_cli_agent(agent):
+        profiles = custom_cli_profiles if isinstance(custom_cli_profiles, dict) else {}
+        profile = profiles.get(agent)
+        if not isinstance(profile, dict):
+            raise AgentCatalogError("custom_cli_missing", f"Kayıtlı özel CLI ajanı bulunamadı: {agent}")
+        return passive_custom_cli_catalog(profile)
     if agent not in SUPPORTED_CLI_AGENTS:
         raise AgentCatalogError("invalid_agent", "Desteklenmeyen abonelik ajanı.")
     if cancel_event is not None and cancel_event.is_set():
@@ -355,15 +368,26 @@ def validate_agent_selection(
     *,
     catalog: dict | None = None,
     discoverer=discover_agent_catalog,
+    custom_cli_profiles: dict | None = None,
 ) -> dict:
     """Validate that (agent, model, effort) is authenticated, read-only verified, and in live catalog."""
-    if agent not in SUPPORTED_CLI_AGENTS:
+    if agent not in SUPPORTED_CLI_AGENTS and not is_custom_cli_agent(agent):
         raise AgentCatalogError("invalid_agent", "Desteklenmeyen abonelik ajanı.")
     if not isinstance(model, str) or not model.strip() or not isinstance(effort, str) or not effort.strip():
         raise AgentCatalogError("invalid_params", "Abonelik ajanı için model ve düşünme seviyesi zorunludur.")
-    info = catalog if catalog is not None else discoverer(agent)
+    if catalog is not None:
+        info = catalog
+    elif is_custom_cli_agent(agent):
+        info = discoverer(agent, custom_cli_profiles=custom_cli_profiles)
+    else:
+        info = discoverer(agent)
     if not info.get("available"):
         raise AgentCatalogError("cli_not_found", info.get("error") or f"{agent.capitalize()} CLI bulunamadı.")
+    if info.get("needs_verification"):
+        raise AgentCatalogError(
+            "cli_agent_unverified",
+            info.get("readonly_reason") or "Özel CLI profili henüz doğrulanmadı; 'Test Et ve Doğrula' çalıştırın.",
+        )
     if not info.get("authenticated"):
         raise AgentCatalogError("auth_error", info.get("error") or f"{agent.capitalize()} oturumu doğrulanamadı.")
     if not info.get("readonly_supported"):

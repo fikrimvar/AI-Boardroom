@@ -118,7 +118,11 @@ class BoardroomMcpApp:
         self.bridge = (
             agent_bridge
             if agent_bridge is not None
-            else AgentBridge(workspace_dir=workspace_dir, discoverer=agent_discoverer)
+            else AgentBridge(
+                workspace_dir=workspace_dir,
+                discoverer=agent_discoverer,
+                custom_cli_loader=lambda: config.custom_cli_agents_map(config_loader()),
+            )
         )
         self.session = CliSession(
             lambda _event: None,

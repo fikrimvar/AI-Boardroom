@@ -88,11 +88,22 @@ export function isCustomProvider(provider) {
   return typeof provider === 'string' && provider.startsWith('custom:');
 }
 
-export function sourceLabel(entry, customProviders = []) {
+export function isCustomCliAgent(agent) {
+  return typeof agent === 'string' && agent.startsWith('cli:');
+}
+
+export function sourceLabel(entry, customProviders = [], customCliAgents = []) {
   if (!entry) return 'OpenRouter API';
   if (entry.kind === 'cli_agent' || entry.kind === 'external') {
     if (entry.agent === 'codex') return 'Codex CLI';
     if (entry.agent === 'antigravity') return 'Antigravity CLI';
+    if (isCustomCliAgent(entry.agent)) {
+      const slug = entry.agent.slice('cli:'.length);
+      const matched = (customCliAgents || []).find(
+        (item) => item?.agent === entry.agent || item?.id === slug
+      );
+      return matched?.name || `${slug} CLI`;
+    }
     return entry.agent || 'CLI Ajan';
   }
   const prov = (entry.provider || 'openrouter').toLowerCase();

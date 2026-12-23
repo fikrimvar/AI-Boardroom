@@ -188,7 +188,11 @@ def _command_input(jsonl):
 
 def _serve(*, jsonl, stream, input_stream, config_loader, sessions_dir, engine_kwargs, agent_bridge=None):
     output = MessageOutput(stream, jsonl)
-    bridge = AgentBridge() if agent_bridge is None else agent_bridge
+    bridge = (
+        AgentBridge(custom_cli_loader=lambda: config.custom_cli_agents_map(config_loader()))
+        if agent_bridge is None
+        else agent_bridge
+    )
     session = CliSession(output.send, config_loader=config_loader,
                          sessions_dir=sessions_dir, engine_kwargs=engine_kwargs,
                          agent_bridge=bridge)

@@ -27,6 +27,8 @@ from .agent_transport import (
     run_agent_turn,
 )
 from .cli_session import CommandError
+from .config import is_custom_cli_agent
+from .custom_cli import passive_custom_cli_catalog, resolve_custom_cli_executable, run_custom_cli_turn
 from .orchestrator import ChairSubmissionError, ParticipantSubmissionError
 from .session_log import sanitize_state_for_export
 from .session_service import load_local_agent_sessions, save_local_agent_session
@@ -50,6 +52,9 @@ class AgentBridge:
         discoverer=discover_agent_catalog,
         executable_finder=find_agent_executable,
         turn_runner=run_agent_turn,
+        custom_cli_loader=None,
+        custom_cli_runner=run_custom_cli_turn,
+        custom_cli_resolver=resolve_custom_cli_executable,
         on_activity=None,
     ):
         self.workspace_dir = Path(workspace_dir) if workspace_dir is not None else Path.cwd()
@@ -57,6 +62,9 @@ class AgentBridge:
         self._discoverer = discoverer
         self._executable_finder = executable_finder
         self._turn_runner = turn_runner
+        self._custom_cli_loader = custom_cli_loader
+        self._custom_cli_runner = custom_cli_runner
+        self._custom_cli_resolver = custom_cli_resolver
         self._on_activity = on_activity
         self._lock = threading.Lock()
         self._cancel_event = threading.Event()
@@ -66,6 +74,12 @@ class AgentBridge:
         self._cleanup_blocked = False
         self._catalog_cache: dict[str, dict] = {}
         self._last_report_error: str | None = None
+
+    def _custom_profiles(self) -> dict[str, dict]:
+        if callable(self._custom_cli_loader):
+            loaded = self._custom_cli_loader()
+            return loaded if isinstance(loaded, dict) else {}
+        return {}
 
     def clear_catalog_cache(self) -> None:
         with self._lock:
@@ -78,6 +92,15 @@ class AgentBridge:
                 raise AgentCleanupError()
             if not refresh and agent in self._catalog_cache:
                 return deepcopy(self._catalog_cache[agent])
+        if is_custom_cli_agent(agent):
+            profiles = self._custom_profiles()
+            profile = profiles.get(agent)
+            if not isinstance(profile, dict):
+                raise AgentCatalogError("custom_cli_missing", f"Kayıtlı özel CLI ajanı bulunamadı: {agent}")
+            info = passive_custom_cli_catalog(profile, executable_resolver=self._custom_cli_resolver)
+            with self._lock:
+                self._catalog_cache[agent] = info
+            return deepcopy(info)
         executable = self._executable_finder(agent)
         try:
             kwargs = {}
@@ -247,6 +270,7 @@ class AgentBridge:
 
     def _execute_request(self, engine, request: dict, is_chair: bool, controller=None) -> None:
         agent = request["agent"]
+        provider_tag = agent if is_custom_cli_agent(agent) else f"cli:{agent}"
         model = request.get("declared_model")
         effort = request.get("declared_reasoning_effort")
         role_ref = request["role_session_ref"]
@@ -259,7 +283,7 @@ class AgentBridge:
         effective_timeout = recommended_timeout_for_effort(effort, self.timeout_seconds)
         self._emit_activity(
             "attempt",
-            provider=f"cli:{agent}",
+            provider=provider_tag,
             model=f"{model} ({effort})",
             purpose=purpose,
             role_name=None if is_chair else speaker,
@@ -270,36 +294,65 @@ class AgentBridge:
             timeout_seconds=effective_timeout,
         )
         try:
-            executable = self._executable_finder(agent)
-            if not executable:
-                raise AgentCatalogError("cli_not_found", f"{agent.capitalize()} CLI bulunamadı.")
-            catalog = self._get_catalog(agent, executable, merged_cancel)
-            info = validate_agent_selection(agent, model, effort, catalog=catalog)
+            if is_custom_cli_agent(agent):
+                profiles = self._custom_profiles()
+                profile = profiles.get(agent)
+                if not isinstance(profile, dict):
+                    raise AgentCatalogError("custom_cli_missing", f"Kayıtlı özel CLI ajanı bulunamadı: {agent}")
+                executable = self._custom_cli_resolver(profile.get("command") or "")
+                if not executable:
+                    raise AgentCatalogError("cli_not_found", f"{profile.get('name', agent)} komutu bulunamadı.")
+                catalog = passive_custom_cli_catalog(profile, executable_resolver=self._custom_cli_resolver)
+                validate_agent_selection(agent, model, effort, catalog=catalog)
+                pinned_cli = (getattr(engine, "custom_cli_agents", None) or {}).get(agent)
+                if isinstance(pinned_cli, dict) and pinned_cli.get("verified_digest"):
+                    if catalog.get("current_digest") != pinned_cli["verified_digest"]:
+                        raise AgentCatalogError(
+                            "custom_cli_changed",
+                            "Özel CLI profili oturum başlatıldıktan sonra değişti; çağrı engellendi.",
+                        )
+                result = self._custom_cli_runner(
+                    profile,
+                    executable,
+                    prompt=request["prompt"],
+                    system_prompt=None if is_chair else request.get("system_prompt"),
+                    model=model,
+                    reasoning_effort=effort,
+                    timeout_seconds=effective_timeout,
+                    cancel_event=merged_cancel,
+                )
+                session_key = None
+            else:
+                executable = self._executable_finder(agent)
+                if not executable:
+                    raise AgentCatalogError("cli_not_found", f"{agent.capitalize()} CLI bulunamadı.")
+                catalog = self._get_catalog(agent, executable, merged_cancel)
+                info = validate_agent_selection(agent, model, effort, catalog=catalog)
 
-            saved_session_id = None
-            session_key = "thread_id" if agent == "codex" else "conversation_id"
-            if session_path is not None:
-                local_sessions = load_local_agent_sessions(session_path)
-                role_entry = local_sessions.get(role_ref)
-                if isinstance(role_entry, dict):
-                    candidate_id = role_entry.get(session_key)
-                    if isinstance(candidate_id, str) and candidate_id.strip():
-                        saved_session_id = candidate_id.strip()
+                saved_session_id = None
+                session_key = "thread_id" if agent == "codex" else "conversation_id"
+                if session_path is not None:
+                    local_sessions = load_local_agent_sessions(session_path)
+                    role_entry = local_sessions.get(role_ref)
+                    if isinstance(role_entry, dict):
+                        candidate_id = role_entry.get(session_key)
+                        if isinstance(candidate_id, str) and candidate_id.strip():
+                            saved_session_id = candidate_id.strip()
 
-            result = self._turn_runner(
-                agent,
-                executable,
-                prompt=request["prompt"],
-                system_prompt=None if is_chair else request.get("system_prompt"),
-                model=model,
-                reasoning_effort=effort,
-                cwd=self.workspace_dir,
-                session_id=saved_session_id,
-                timeout_seconds=effective_timeout,
-                cancel_event=merged_cancel,
-                readonly_verified=bool(info.get("readonly_supported")),
-                use_sandbox_flag=bool(info.get("use_sandbox_flag")),
-            )
+                result = self._turn_runner(
+                    agent,
+                    executable,
+                    prompt=request["prompt"],
+                    system_prompt=None if is_chair else request.get("system_prompt"),
+                    model=model,
+                    reasoning_effort=effort,
+                    cwd=self.workspace_dir,
+                    session_id=saved_session_id,
+                    timeout_seconds=effective_timeout,
+                    cancel_event=merged_cancel,
+                    readonly_verified=bool(info.get("readonly_supported")),
+                    use_sandbox_flag=bool(info.get("use_sandbox_flag")),
+                )
 
             if merged_cancel.is_set() or engine.is_stopping():
                 return
@@ -314,7 +367,7 @@ class AgentBridge:
             # Deliver to engine FIRST; persist raw CLI session ID ONLY after acceptance.
             self._deliver_success(engine, request, result, is_chair=is_chair, controller=controller)
 
-            if session_path is not None and isinstance(returned_id, str) and returned_id.strip():
+            if session_path is not None and session_key and isinstance(returned_id, str) and returned_id.strip():
                 try:
                     save_local_agent_session(
                         session_path,
@@ -331,19 +384,19 @@ class AgentBridge:
 
             self._emit_activity(
                 "success",
-                provider=f"cli:{agent}",
+                provider=provider_tag,
                 model=f"{model} ({effort})",
                 purpose=purpose,
                 elapsed_seconds=round(time.monotonic() - started, 2),
             )
         except AgentCancelled:
-            self._emit_activity("stopped", provider=f"cli:{agent}", model=f"{model} ({effort})", purpose=purpose)
+            self._emit_activity("stopped", provider=provider_tag, model=f"{model} ({effort})", purpose=purpose)
         except AgentCleanupError as exc:
             with self._lock:
                 self._cleanup_blocked = True
             self._emit_activity(
                 "failure",
-                provider=f"cli:{agent}",
+                provider=provider_tag,
                 model=f"{model} ({effort})",
                 purpose=purpose,
                 reason=exc.code,
@@ -357,7 +410,7 @@ class AgentBridge:
             retryable = getattr(exc, "retryable", True)
             self._emit_activity(
                 "failure",
-                provider=f"cli:{agent}",
+                provider=provider_tag,
                 model=f"{model} ({effort})",
                 purpose=purpose,
                 reason=code,
@@ -369,7 +422,7 @@ class AgentBridge:
         except Exception as exc:
             self._emit_activity(
                 "failure",
-                provider=f"cli:{agent}",
+                provider=provider_tag,
                 model=f"{model} ({effort})",
                 purpose=purpose,
                 reason="execution_failed",

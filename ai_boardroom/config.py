@@ -12,7 +12,202 @@ from .plan_options import normalize_plan_options
 from .storage import atomic_write
 
 CUSTOM_PROVIDER_PREFIX = "custom:"
+CUSTOM_CLI_PREFIX = "cli:"
 _CUSTOM_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+_RESERVED_CLI_IDS = frozenset({"codex", "antigravity"})
+FORBIDDEN_CLI_EXECUTABLES = frozenset({
+    "cmd", "cmd.exe",
+    "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+    "sh", "bash", "zsh", "fish", "dash", "ksh",
+    "wsl", "wsl.exe",
+    "python", "python3", "python.exe", "pythonw", "pythonw.exe", "py", "py.exe",
+    "node", "node.exe",
+    "perl", "ruby",
+    "cscript", "cscript.exe", "wscript", "wscript.exe", "mshta", "mshta.exe", "rundll32", "rundll32.exe",
+})
+
+
+_FORBIDDEN_CLI_RE = re.compile(
+    r"^(?:cmd|powershell|pwsh\d*|sh|bash|zsh|fish|dash|ksh|wsl|"
+    r"python\d*(?:\.\d+)*|pythonw\d*(?:\.\d+)*|py\d*|node\d*|perl\d*|ruby\d*|"
+    r"cscript|wscript|mshta|rundll32)(?:\.(?:exe|cmd|bat|com))?$",
+    re.I,
+)
+_BATCH_METACHAR_RE = re.compile(r"[&|<>^%!\"'`]")
+
+
+def is_forbidden_cli_executable(name_or_path: str) -> bool:
+    base = Path(str(name_or_path or "")).name.strip()
+    if not base:
+        return True
+    if base.lower() in FORBIDDEN_CLI_EXECUTABLES or Path(base).stem.lower() in FORBIDDEN_CLI_EXECUTABLES:
+        return True
+    return bool(_FORBIDDEN_CLI_RE.fullmatch(base))
+
+
+def is_custom_cli_agent(agent) -> bool:
+    if not isinstance(agent, str) or not agent.startswith(CUSTOM_CLI_PREFIX):
+        return False
+    slug = agent[len(CUSTOM_CLI_PREFIX):]
+    return bool(_CUSTOM_ID_RE.fullmatch(slug)) and slug not in _RESERVED_CLI_IDS
+
+
+def _normalize_cli_str_list(values, *, max_items: int = 32, max_len: int = 160, strict: bool = False, field: str = "alan") -> list[str]:
+    if values is None:
+        return []
+    if not isinstance(values, list):
+        if strict:
+            raise ValueError(f"{field} bir liste olmalı.")
+        return []
+    out: list[str] = []
+    for item in values[:max_items]:
+        if not isinstance(item, str):
+            if strict:
+                raise ValueError(f"{field} öğeleri metin olmalı.")
+            continue
+        cleaned = item.strip()
+        if not cleaned:
+            continue
+        if any(ord(ch) < 32 for ch in cleaned) or len(cleaned) > max_len:
+            if strict:
+                raise ValueError(f"{field} geçersiz karakter veya uzunluk içeriyor.")
+            continue
+        out.append(cleaned)
+    return out
+
+
+def validate_custom_cli_command(command: str) -> str:
+    if not isinstance(command, str):
+        raise ValueError("CLI komutu metin olmalı.")
+    cleaned = command.strip()
+    if not cleaned or len(cleaned) > 260:
+        raise ValueError("CLI komutu boş olamaz ve 260 karakteri aşamaz.")
+    if any(ch in cleaned for ch in ("\n", "\r", "\0", "|", "&", ";", ">", "<", "`", "$")):
+        raise ValueError("CLI komutu kabuk operatörü veya kontrol karakteri içeremez.")
+    # Allow spaces only if it's an absolute file path (e.g. C:\Program Files\...\tool.exe), never command+args!
+    if any(ch.isspace() for ch in cleaned) and not Path(cleaned).is_absolute():
+        raise ValueError("Komut alanına argüman yazmayın; yalnızca çalıştırılabilir adını veya tam dosya yolunu girin.")
+    if is_forbidden_cli_executable(cleaned):
+        raise ValueError(f"Genel kabuk veya betik yorumlayıcısı ({Path(cleaned).name}) güvenlik nedeniyle özel CLI ajanı olarak eklenemez.")
+    return cleaned
+
+
+def normalize_custom_cli_agents(entries, *, strict: bool = False) -> list[dict]:
+    if not isinstance(entries, list):
+        if strict and entries is not None:
+            raise ValueError("custom_cli_agents bir liste olmalı.")
+        return []
+    result: list[dict] = []
+    seen_ids: set[str] = set()
+    for raw in entries:
+        if not isinstance(raw, dict):
+            if strict:
+                raise ValueError("Her özel CLI ajanı kaydı bir nesne olmalı.")
+            continue
+        pid = str(raw.get("id") or "").strip().lower()
+        if pid.startswith(CUSTOM_CLI_PREFIX):
+            pid = pid[len(CUSTOM_CLI_PREFIX):]
+        if not _CUSTOM_ID_RE.fullmatch(pid) or pid in _RESERVED_CLI_IDS:
+            if strict:
+                raise ValueError(f"Geçersiz özel CLI ajanı kimliği: {pid!r} (codex/antigravity ayrılmıştır).")
+            continue
+        if pid in seen_ids:
+            if strict:
+                raise ValueError(f"Aynı kimlikte birden fazla özel CLI ajanı var: {pid}")
+            continue
+        name = str(raw.get("name") or pid).strip()[:80] or pid
+        try:
+            command = validate_custom_cli_command(str(raw.get("command") or ""))
+        except ValueError:
+            if strict:
+                raise
+            continue
+        args = _normalize_cli_str_list(raw.get("args"), max_items=24, max_len=160, strict=strict, field="args")
+        help_args = _normalize_cli_str_list(raw.get("help_args") or ["--help"], max_items=8, max_len=80, strict=strict, field="help_args")
+        if not help_args:
+            help_args = ["--help"]
+        required_help_tokens = _normalize_cli_str_list(
+            raw.get("required_help_tokens"), max_items=16, max_len=80, strict=strict, field="required_help_tokens"
+        )
+        prompt_mode = str(raw.get("prompt_mode") or "stdin").strip().lower()
+        if prompt_mode not in ("stdin", "arg"):
+            if strict:
+                raise ValueError("prompt_mode yalnızca 'stdin' veya 'arg' olabilir.")
+            prompt_mode = "stdin"
+        if prompt_mode == "arg" and sum(1 for a in args if "{prompt}" in a) > 1:
+            if strict:
+                raise ValueError("args içinde en fazla bir {prompt} yer tutucusu bulunabilir.")
+            continue
+        output_mode = str(raw.get("output_mode") or "text").strip().lower()
+        if output_mode not in ("text", "json_result"):
+            if strict:
+                raise ValueError("output_mode yalnızca 'text' veya 'json_result' olabilir.")
+            output_mode = "text"
+        model_flag = str(raw.get("model_flag") or "").strip()[:64]
+        if model_flag and (any(ch.isspace() or ord(ch) < 32 for ch in model_flag) or not model_flag.startswith("-")):
+            if strict:
+                raise ValueError("model_flag '-' ile başlamalı ve boşluk içermemelidir.")
+            model_flag = ""
+        effort_flag = str(raw.get("effort_flag") or "").strip()[:64]
+        if effort_flag and (any(ch.isspace() or ord(ch) < 32 for ch in effort_flag) or not effort_flag.startswith("-")):
+            if strict:
+                raise ValueError("effort_flag '-' ile başlamalı ve boşluk içermemelidir.")
+            effort_flag = ""
+        models = list(dict.fromkeys(_normalize_cli_str_list(raw.get("models"), max_items=32, max_len=160, strict=strict, field="models")))
+        efforts = list(dict.fromkeys(_normalize_cli_str_list(raw.get("efforts"), max_items=12, max_len=64, strict=strict, field="efforts")))
+        default_model = str(raw.get("default_model") or "").strip()[:160]
+        if default_model and default_model not in models:
+            models.insert(0, default_model)
+        if not default_model and models:
+            default_model = models[0]
+        install_hint = str(raw.get("install_hint") or "").strip()[:240]
+        login_hint = str(raw.get("login_hint") or "").strip()[:240]
+        verified_digest = str(raw.get("verified_digest") or "").strip()[:64]
+        verified_at = str(raw.get("verified_at") or "").strip()[:64]
+        raw_vopts = raw.get("verified_options")
+        verified_options: list[dict] = []
+        if isinstance(raw_vopts, list):
+            seen_opt: set[tuple[str, str]] = set()
+            for opt in raw_vopts:
+                if not isinstance(opt, dict):
+                    continue
+                m = str(opt.get("model") or "").strip()[:160]
+                ef = str(opt.get("effort") or "default").strip()[:64] or "default"
+                if m and (m, ef) not in seen_opt:
+                    seen_opt.add((m, ef))
+                    lbl = str(opt.get("label") or (f"{m} ({ef})" if ef != "default" else m)).strip()[:180]
+                    verified_options.append({"model": m, "effort": ef, "label": lbl})
+        seen_ids.add(pid)
+        result.append({
+            "id": pid,
+            "name": name,
+            "command": command,
+            "args": args,
+            "help_args": help_args,
+            "required_help_tokens": required_help_tokens,
+            "prompt_mode": prompt_mode,
+            "model_flag": model_flag,
+            "effort_flag": effort_flag,
+            "output_mode": output_mode,
+            "models": models,
+            "efforts": efforts,
+            "default_model": default_model,
+            "install_hint": install_hint,
+            "login_hint": login_hint,
+            "verified_digest": verified_digest,
+            "verified_at": verified_at,
+            "verified_options": verified_options,
+        })
+    return result
+
+
+def custom_cli_agents_map(cfg) -> dict[str, dict]:
+    if not isinstance(cfg, dict):
+        return {}
+    return {
+        f"{CUSTOM_CLI_PREFIX}{entry['id']}": entry
+        for entry in normalize_custom_cli_agents(cfg.get("custom_cli_agents"))
+    }
 
 
 def is_custom_provider(provider) -> bool:
@@ -252,7 +447,7 @@ def load_config():
     if not CONFIG_FILE.exists():
         data = deepcopy(DEFAULT_CONFIG)
         data.update(routing=deepcopy(DEFAULT_ROUTING), paid_api_keys={p: "" for p in DEFAULT_CONFIG["api_keys"]},
-                    custom_models=[], custom_providers=[])
+                    custom_models=[], custom_providers=[], custom_cli_agents=[])
         apply_paid_plan_preset(data)
         save_config(data)
         return data
@@ -277,11 +472,12 @@ def load_config():
         data.setdefault("paid_api_keys", {p: "" for p in DEFAULT_CONFIG["api_keys"]})
         data.setdefault("custom_models", [])
         data["custom_providers"] = normalize_custom_providers(data.get("custom_providers"))
+        data["custom_cli_agents"] = normalize_custom_cli_agents(data.get("custom_cli_agents"))
         return data
     except Exception:
         data = deepcopy(DEFAULT_CONFIG)
         data.update(routing=deepcopy(DEFAULT_ROUTING), paid_api_keys={p: "" for p in DEFAULT_CONFIG["api_keys"]},
-                    custom_models=[], custom_providers=[])
+                    custom_models=[], custom_providers=[], custom_cli_agents=[])
         return data
 
 
