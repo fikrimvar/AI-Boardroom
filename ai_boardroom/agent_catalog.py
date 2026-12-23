@@ -158,7 +158,10 @@ def _fetch_codex_app_server_models(executable: str, timeout: float = 30.0) -> li
         "env": sanitized_agent_env(),
     }
     if os.name == "nt":
-        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        popen_kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
     else:
         popen_kwargs["start_new_session"] = True
 

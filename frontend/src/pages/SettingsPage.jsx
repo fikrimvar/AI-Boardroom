@@ -1,0 +1,703 @@
+import React, { useEffect, useState } from 'react';
+import {
+  RefreshCw,
+  ShieldCheck,
+  Plus,
+  ArrowUp,
+  ArrowDown,
+  Trash2,
+  ChevronDown,
+  ChevronUp,
+  Save,
+} from 'lucide-react';
+
+function agentOptions(cliAgents, agent) {
+  return cliAgents?.[agent]?.options || [];
+}
+
+function uniqueModels(options, currentModel) {
+  const list = [...new Set(options.map((o) => o.model).filter(Boolean))];
+  if (currentModel && !list.includes(currentModel)) {
+    return [currentModel, ...list];
+  }
+  return list;
+}
+
+function uniqueEfforts(options, model, currentEffort) {
+  const filtered = options
+    .filter((o) => !model || o.model === model)
+    .map((o) => o.effort)
+    .filter(Boolean);
+  const base = filtered.length ? filtered : options.map((o) => o.effort).filter(Boolean);
+  const list = [...new Set(base)];
+  if (currentEffort && !list.includes(currentEffort)) {
+    return [currentEffort, ...list];
+  }
+  return list;
+}
+
+export default function SettingsPage({
+  settings,
+  cliAgents,
+  refreshingAgents,
+  onRefreshAgents,
+  openRouterModels,
+  onRefreshOpenRouterModels,
+  onSaveSettings,
+  busy,
+}) {
+  const [personas, setPersonas] = useState([]);
+  const [chair, setChair] = useState({ kind: 'api', provider: 'openrouter', model: '' });
+  const [rounds, setRounds] = useState(2);
+  const [routing, setRouting] = useState({ mode: 'free', paid_enabled: false, automatic_fallback: false });
+  const [discussionOptions, setDiscussionOptions] = useState({
+    project_scale: 'individual',
+    code_policy: 'none',
+    plan_detail: 'auto',
+  });
+  const [openApiSection, setOpenApiSection] = useState(true);
+  const [newFreeOpenRouterKey, setNewFreeOpenRouterKey] = useState('');
+  const [newPaidOpenRouterKey, setNewPaidOpenRouterKey] = useState('');
+  const [modelSearch, setModelSearch] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!settings) return;
+    setPersonas(
+      (settings.personas || []).map((p) => ({
+        name: p.name || '',
+        role: p.role || '',
+        kind: p.kind === 'cli_agent' ? 'cli_agent' : 'api',
+        agent: p.agent || 'codex',
+        provider: p.provider || 'openrouter',
+        model: p.model || '',
+        reasoning_effort: p.reasoning_effort || 'high',
+      }))
+    );
+    setChair(
+      settings.chair?.kind === 'cli_agent'
+        ? {
+            kind: 'cli_agent',
+            agent: settings.chair.agent || 'antigravity',
+            model: settings.chair.model || '',
+            reasoning_effort: settings.chair.reasoning_effort || 'high',
+          }
+        : {
+            kind: 'api',
+            provider: settings.chair?.provider || settings.summary_provider || 'openrouter',
+            model: settings.chair?.model || settings.summary_model || '',
+            reasoning_effort: 'high',
+          }
+    );
+    setRounds(settings.rounds || 2);
+    setRouting(settings.routing || { mode: 'free', paid_enabled: false, automatic_fallback: false });
+    setDiscussionOptions(
+      settings.discussion_options || { project_scale: 'individual', code_policy: 'none', plan_detail: 'auto' }
+    );
+  }, [settings]);
+
+  const updatePersona = (index, patch) => {
+    setPersonas((prev) => prev.map((item, i) => (i === index ? { ...item, ...patch } : item)));
+  };
+
+  const movePersona = (index, delta) => {
+    setPersonas((prev) => {
+      const target = index + delta;
+      if (target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(index, 1);
+      copy.splice(target, 0, item);
+      return copy;
+    });
+  };
+
+  const addPersona = () => {
+    setPersonas((prev) => [
+      ...prev,
+      {
+        name: `Uzman ${prev.length + 1}`,
+        role: 'Kapsam, risk ve sade çözüm açısından değerlendirir.',
+        kind: 'api',
+        agent: 'codex',
+        provider: 'openrouter',
+        model: openRouterModels[0]?.id || '',
+        reasoning_effort: 'high',
+      },
+    ]);
+  };
+
+  const removePersona = (index) => {
+    setPersonas((prev) => (prev.length <= 1 ? prev : prev.filter((_, i) => i !== index)));
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const normalizedPersonas = personas.map((p) =>
+        p.kind === 'cli_agent'
+          ? {
+              name: p.name.trim(),
+              role: p.role.trim(),
+              kind: 'cli_agent',
+              agent: p.agent,
+              model: p.model.trim(),
+              reasoning_effort: p.reasoning_effort.trim(),
+            }
+          : {
+              name: p.name.trim(),
+              role: p.role.trim(),
+              provider: p.provider || 'openrouter',
+              model: p.model.trim(),
+            }
+      );
+      const normalizedChair =
+        chair.kind === 'cli_agent'
+          ? {
+              kind: 'cli_agent',
+              agent: chair.agent,
+              model: chair.model.trim(),
+              reasoning_effort: chair.reasoning_effort.trim(),
+            }
+          : {
+              kind: 'api',
+              provider: chair.provider || 'openrouter',
+              model: chair.model.trim(),
+            };
+      const payload = {
+        rounds: Number(rounds),
+        personas: normalizedPersonas,
+        chair: normalizedChair,
+        routing,
+        discussion_options: discussionOptions,
+      };
+      if (newFreeOpenRouterKey.trim()) {
+        payload.api_keys_update = { openrouter: newFreeOpenRouterKey.trim() };
+      }
+      if (newPaidOpenRouterKey.trim()) {
+        payload.paid_api_keys_update = { openrouter: newPaidOpenRouterKey.trim() };
+      }
+      await onSaveSettings(payload);
+      setNewFreeOpenRouterKey('');
+      setNewPaidOpenRouterKey('');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const codexInfo = cliAgents?.codex;
+  const agyInfo = cliAgents?.antigravity;
+  const filteredCatalog = openRouterModels
+    .filter((m) => !modelSearch.trim() || `${m.id} ${m.name}`.toLowerCase().includes(modelSearch.trim().toLowerCase()))
+    .slice(0, 30);
+
+  return (
+    <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+      {/* Header (Stitch 03-settings) */}
+      <header className="h-14 shrink-0 bg-surface-container-lowest border-b border-outline-variant px-6 flex items-center justify-between gap-4">
+        <h1 className="text-headline-md text-on-surface">Kurul ve Ayarlar</h1>
+        <button
+          type="button"
+          onClick={handleSave}
+          disabled={saving || busy}
+          className="h-9 px-4 rounded bg-primary text-on-primary text-label-lg font-medium hover:bg-blue-700 disabled:opacity-50 inline-flex items-center gap-1.5"
+        >
+          <Save className="w-4 h-4" />
+          <span>{saving ? 'Kaydediliyor…' : 'Ayarları Kaydet'}</span>
+        </button>
+      </header>
+
+      <div className="flex-1 overflow-y-auto px-6 py-5">
+        <div className="max-w-5xl mx-auto space-y-5">
+          {/* Top CLI Live Status Bar */}
+          <section className="rounded-lg bg-surface-container-lowest border border-outline-variant p-4 space-y-3">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span
+                  className={`px-3 py-1 rounded-full text-label-md inline-flex items-center gap-1.5 ${
+                    codexInfo?.readonly_supported
+                      ? 'bg-success-container text-on-success-container'
+                      : 'bg-warning-container text-on-warning-container'
+                  }`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${codexInfo?.readonly_supported ? 'bg-success' : 'bg-warning'}`} />
+                  {codexInfo
+                    ? codexInfo.readonly_supported
+                      ? `Codex CLI: Hazır (${(codexInfo.options || []).length} seçenek · salt okunur doğrulandı)`
+                      : `Codex CLI: ${codexInfo.error || codexInfo.readonly_reason || 'Hazır değil'}`
+                    : 'Codex CLI: Henüz taranmadı'}
+                </span>
+                <span
+                  className={`px-3 py-1 rounded-full text-label-md inline-flex items-center gap-1.5 ${
+                    agyInfo?.readonly_supported
+                      ? 'bg-success-container text-on-success-container'
+                      : 'bg-warning-container text-on-warning-container'
+                  }`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${agyInfo?.readonly_supported ? 'bg-success' : 'bg-warning'}`} />
+                  {agyInfo
+                    ? agyInfo.readonly_supported
+                      ? `Antigravity CLI: Hazır (${(agyInfo.options || []).length} seçenek · plan + sandbox doğrulandı)`
+                      : `Antigravity CLI: ${agyInfo.error || agyInfo.readonly_reason || 'Hazır değil'}`
+                    : 'Antigravity CLI: Henüz taranmadı'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onRefreshAgents}
+                disabled={refreshingAgents}
+                className="h-8 px-3 rounded border border-outline-variant bg-surface-container-lowest text-label-lg text-on-surface hover:bg-surface-container-low inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshingAgents ? 'animate-spin' : ''}`} />
+                <span>{refreshingAgents ? 'Taranıyor…' : 'CLI Kataloglarını Yenile'}</span>
+              </button>
+            </div>
+
+            <div className="rounded bg-primary-container/60 border border-primary-border px-3 py-2 text-label-md text-on-primary-container flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 shrink-0 text-primary" />
+              <span>Otomatik model/sağlayıcı geçişi kapalı. Kullanıcı onayı olmadan model değiştirilmez.</span>
+            </div>
+          </section>
+
+          {/* Tartışma Katılımcıları */}
+          <section className="rounded-lg bg-surface-container-lowest border border-outline-variant p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-headline-md text-on-surface">Tartışma Katılımcıları</h2>
+              <button
+                type="button"
+                onClick={addPersona}
+                className="h-8 px-3 rounded border border-outline-variant bg-surface-container-lowest text-label-lg text-on-surface hover:bg-surface-container-low inline-flex items-center gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Katılımcı Ekle</span>
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              {personas.map((p, idx) => {
+                const isCli = p.kind === 'cli_agent';
+                const opts = isCli ? agentOptions(cliAgents, p.agent) : [];
+                const cliModels = isCli ? uniqueModels(opts, p.model) : [];
+                const cliEfforts = isCli ? uniqueEfforts(opts, p.model, p.reasoning_effort) : [];
+                const sourceValue = isCli ? p.agent : 'api';
+
+                return (
+                  <div key={idx} className="rounded-lg border border-outline-variant bg-surface/50 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => movePersona(idx, -1)}
+                          disabled={idx === 0}
+                          className="w-7 h-7 rounded border border-outline-variant bg-surface-container-lowest flex items-center justify-center text-on-surface-variant disabled:opacity-40"
+                          title="Yukarı taşı"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => movePersona(idx, 1)}
+                          disabled={idx === personas.length - 1}
+                          className="w-7 h-7 rounded border border-outline-variant bg-surface-container-lowest flex items-center justify-center text-on-surface-variant disabled:opacity-40"
+                          title="Aşağı taşı"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="font-mono text-mono-md text-outline ml-1">#{idx + 1}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removePersona(idx)}
+                        disabled={personas.length <= 1}
+                        className="p-1.5 rounded text-error hover:bg-error-container disabled:opacity-35"
+                        title="Katılımcıyı sil"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-label-md text-on-surface-variant mb-1">Rol Adı</label>
+                        <input
+                          value={p.name}
+                          onChange={(e) => updatePersona(idx, { name: e.target.value })}
+                          className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-label-md text-on-surface-variant mb-1">Kısa Görev Açıklaması</label>
+                        <input
+                          value={p.role}
+                          onChange={(e) => updatePersona(idx, { role: e.target.value })}
+                          className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-label-md text-on-surface-variant mb-1">Kaynak</label>
+                        <select
+                          value={sourceValue}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val === 'api') {
+                              updatePersona(idx, { kind: 'api', provider: p.provider || 'openrouter' });
+                            } else {
+                              const firstOpt = agentOptions(cliAgents, val)[0];
+                              updatePersona(idx, {
+                                kind: 'cli_agent',
+                                agent: val,
+                                model: firstOpt?.model || p.model,
+                                reasoning_effort: firstOpt?.effort || p.reasoning_effort || 'high',
+                              });
+                            }
+                          }}
+                          className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm"
+                        >
+                          <option value="api">OpenRouter API</option>
+                          <option value="codex">Codex CLI</option>
+                          <option value="antigravity">Antigravity CLI</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-label-md text-on-surface-variant mb-1">Model</label>
+                        {isCli && cliModels.length > 0 ? (
+                          <select
+                            value={p.model}
+                            onChange={(e) => updatePersona(idx, { model: e.target.value })}
+                            className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
+                          >
+                            {cliModels.map((m) => (
+                              <option key={m} value={m}>{m}</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            value={p.model}
+                            onChange={(e) => updatePersona(idx, { model: e.target.value })}
+                            list="openrouter-models-list"
+                            className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
+                            placeholder="sağlayıcı/model-kimliği"
+                          />
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="block text-label-md text-on-surface-variant mb-1">
+                          {isCli ? 'Düşünme Seviyesi' : 'API Sağlayıcısı'}
+                        </label>
+                        {isCli ? (
+                          cliEfforts.length > 0 ? (
+                            <select
+                              value={p.reasoning_effort}
+                              onChange={(e) => updatePersona(idx, { reasoning_effort: e.target.value })}
+                              className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm"
+                            >
+                              {cliEfforts.map((ef) => (
+                                <option key={ef} value={ef}>{ef}</option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              value={p.reasoning_effort}
+                              onChange={(e) => updatePersona(idx, { reasoning_effort: e.target.value })}
+                              className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm"
+                            />
+                          )
+                        ) : (
+                          <select
+                            value={p.provider || 'openrouter'}
+                            onChange={(e) => updatePersona(idx, { provider: e.target.value })}
+                            className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm"
+                          >
+                            {(settings?.providers || ['openrouter']).map((prov) => (
+                              <option key={prov} value={prov}>{prov}</option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Başkan (Plan Yazarı) */}
+          <section className="rounded-lg bg-surface-container-lowest border border-outline-variant p-5 space-y-3">
+            <div>
+              <h2 className="text-headline-md text-on-surface">Başkan (Plan Yazarı)</h2>
+              <p className="text-body-sm text-on-surface-variant mt-0.5">
+                Başkan yalnızca Planı Hazırla onayından sonra nihai uygulama planını yazar.
+              </p>
+            </div>
+            {(() => {
+              const isCli = chair.kind === 'cli_agent';
+              const opts = isCli ? agentOptions(cliAgents, chair.agent) : [];
+              const cliModels = isCli ? uniqueModels(opts, chair.model) : [];
+              const cliEfforts = isCli ? uniqueEfforts(opts, chair.model, chair.reasoning_effort) : [];
+              return (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-label-md text-on-surface-variant mb-1">Kaynak</label>
+                    <select
+                      value={isCli ? chair.agent : 'api'}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === 'api') {
+                          setChair((c) => ({ ...c, kind: 'api', provider: c.provider || 'openrouter' }));
+                        } else {
+                          const firstOpt = agentOptions(cliAgents, val)[0];
+                          setChair({
+                            kind: 'cli_agent',
+                            agent: val,
+                            model: firstOpt?.model || chair.model,
+                            reasoning_effort: firstOpt?.effort || chair.reasoning_effort || 'high',
+                          });
+                        }
+                      }}
+                      className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm"
+                    >
+                      <option value="api">OpenRouter API</option>
+                      <option value="codex">Codex CLI</option>
+                      <option value="antigravity">Antigravity CLI</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-label-md text-on-surface-variant mb-1">Model</label>
+                    {isCli && cliModels.length > 0 ? (
+                      <select
+                        value={chair.model}
+                        onChange={(e) => setChair((c) => ({ ...c, model: e.target.value }))}
+                        className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
+                      >
+                        {cliModels.map((m) => (
+                          <option key={m} value={m}>{m}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        value={chair.model}
+                        onChange={(e) => setChair((c) => ({ ...c, model: e.target.value }))}
+                        list="openrouter-models-list"
+                        className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
+                      />
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-label-md text-on-surface-variant mb-1">
+                      {isCli ? 'Düşünme Seviyesi' : 'API Sağlayıcısı'}
+                    </label>
+                    {isCli ? (
+                      cliEfforts.length > 0 ? (
+                        <select
+                          value={chair.reasoning_effort}
+                          onChange={(e) => setChair((c) => ({ ...c, reasoning_effort: e.target.value }))}
+                          className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm"
+                        >
+                          {cliEfforts.map((ef) => (
+                            <option key={ef} value={ef}>{ef}</option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          value={chair.reasoning_effort}
+                          onChange={(e) => setChair((c) => ({ ...c, reasoning_effort: e.target.value }))}
+                          className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm"
+                        />
+                      )
+                    ) : (
+                      <select
+                        value={chair.provider || 'openrouter'}
+                        onChange={(e) => setChair((c) => ({ ...c, provider: e.target.value }))}
+                        className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm"
+                      >
+                        {(settings?.providers || ['openrouter']).map((prov) => (
+                          <option key={prov} value={prov}>{prov}</option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+          </section>
+
+          {/* Oturum ve Güvenlik Ayarları */}
+          <section className="rounded-lg bg-surface-container-lowest border border-outline-variant p-5 space-y-4">
+            <h2 className="text-headline-md text-on-surface">Oturum ve Güvenlik Ayarları</h2>
+
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-label-md text-on-surface-variant mb-1">Varsayılan Tur Sayısı</label>
+                <select
+                  value={rounds}
+                  onChange={(e) => setRounds(Number(e.target.value))}
+                  className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-2.5 text-body-sm"
+                >
+                  {[1, 2, 3, 4, 5, 6].map((n) => (
+                    <option key={n} value={n}>{n} Tur</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-label-md text-on-surface-variant mb-1">Proje Ölçeği</label>
+                <select
+                  value={discussionOptions.project_scale || 'individual'}
+                  onChange={(e) => setDiscussionOptions((o) => ({ ...o, project_scale: e.target.value }))}
+                  className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-2.5 text-body-sm"
+                >
+                  <option value="individual">Bireysel</option>
+                  <option value="small_team">Küçük Ekip</option>
+                  <option value="production">Üretim</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-label-md text-on-surface-variant mb-1">Kod Politikası</label>
+                <select
+                  value={discussionOptions.code_policy || 'none'}
+                  onChange={(e) => setDiscussionOptions((o) => ({ ...o, code_policy: e.target.value }))}
+                  className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-2.5 text-body-sm"
+                >
+                  <option value="none">Salt okunur müzakere</option>
+                  <option value="snippet">Kısa örnek izinli</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-label-md text-on-surface-variant mb-1">Plan Detayı</label>
+                <select
+                  value={discussionOptions.plan_detail || 'auto'}
+                  onChange={(e) => setDiscussionOptions((o) => ({ ...o, plan_detail: e.target.value }))}
+                  className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-2.5 text-body-sm"
+                >
+                  <option value="auto">Otomatik</option>
+                  <option value="compact">Özlü</option>
+                  <option value="detailed">Ayrıntılı</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Collapsible OpenRouter API & Model Library */}
+            <div className="rounded-lg border border-outline-variant bg-surface/50 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setOpenApiSection((v) => !v)}
+                className="w-full px-4 py-3 flex items-center justify-between text-title-sm text-on-surface hover:bg-surface-container-low/60"
+              >
+                <span>OpenRouter API Anahtarı ve Model Kütüphanesi</span>
+                {openApiSection ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
+
+              {openApiSection && (
+                <div className="p-4 pt-1 space-y-4 border-t border-outline-variant">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-label-md text-on-surface-variant mb-1">
+                        OpenRouter API Anahtarı — Ücretsiz Katman
+                        {settings?.api_keys_status?.openrouter?.has_key && (
+                          <span className="ml-2 font-mono text-success">
+                            ({settings.api_keys_status.openrouter.masked})
+                          </span>
+                        )}
+                      </label>
+                      <input
+                        type="password"
+                        value={newFreeOpenRouterKey}
+                        onChange={(e) => setNewFreeOpenRouterKey(e.target.value)}
+                        placeholder="Değiştirmek için yeni anahtar girin (boşsa mevcut korunur)"
+                        className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-label-md text-on-surface-variant mb-1">
+                        OpenRouter API Anahtarı — Ücretli Katman
+                        {settings?.paid_api_keys_status?.openrouter?.has_key && (
+                          <span className="ml-2 font-mono text-success">
+                            ({settings.paid_api_keys_status.openrouter.masked})
+                          </span>
+                        )}
+                      </label>
+                      <input
+                        type="password"
+                        value={newPaidOpenRouterKey}
+                        onChange={(e) => setNewPaidOpenRouterKey(e.target.value)}
+                        placeholder="Ücretli katman anahtarı (boşsa mevcut korunur)"
+                        className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-center">
+                    <div>
+                      <label className="block text-label-md text-on-surface-variant mb-1">Katman Seçimi</label>
+                      <select
+                        value={routing.mode || 'free'}
+                        onChange={(e) => setRouting((r) => ({ ...r, mode: e.target.value }))}
+                        className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm"
+                      >
+                        <option value="free">Ücretsiz Katman</option>
+                        <option value="paid">Ücretli Katman</option>
+                      </select>
+                    </div>
+                    <label className="flex items-center gap-2 text-body-sm text-on-surface mt-5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(routing.paid_enabled)}
+                        onChange={(e) => setRouting((r) => ({ ...r, paid_enabled: e.target.checked }))}
+                        className="rounded border-outline text-primary focus:ring-primary"
+                      />
+                      <span>Ücretli model çağrılarına açık izin ver</span>
+                    </label>
+                  </div>
+
+                  {/* Model Library Preview */}
+                  <div className="pt-2 border-t border-outline-variant space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="text-label-lg text-on-surface">
+                        OpenRouter Model Kütüphanesi ({openRouterModels.length} kayıt)
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={modelSearch}
+                          onChange={(e) => setModelSearch(e.target.value)}
+                          placeholder="Model ara..."
+                          className="h-8 w-48 rounded border border-outline-variant bg-surface-container-lowest px-2.5 text-body-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={onRefreshOpenRouterModels}
+                          className="h-8 px-3 rounded border border-outline-variant bg-surface-container-lowest text-label-md hover:bg-surface-container-low"
+                        >
+                          Kataloğu Yenile
+                        </button>
+                      </div>
+                    </div>
+                    {filteredCatalog.length > 0 && (
+                      <div className="max-h-44 overflow-y-auto rounded border border-outline-variant bg-surface-container-lowest divide-y divide-outline-variant">
+                        {filteredCatalog.map((m) => (
+                          <div key={`${m.provider}:${m.id}`} className="px-3 py-1.5 flex items-center justify-between gap-2 text-body-sm">
+                            <span className="font-mono text-[12px] text-on-surface truncate">{m.id}</span>
+                            <span className="text-[11px] text-on-surface-variant shrink-0">{m.price_label || m.tier}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          <datalist id="openrouter-models-list">
+            {openRouterModels.slice(0, 120).map((m) => (
+              <option key={m.id} value={m.id} />
+            ))}
+          </datalist>
+        </div>
+      </div>
+    </div>
+  );
+}

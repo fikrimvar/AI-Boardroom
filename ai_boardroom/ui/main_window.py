@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
 from ..agent_bridge import AgentBridge
 from ..agent_catalog import AgentCatalogError, find_agent_executable, validate_agent_selection
 from ..agent_transport import sanitized_agent_env
+from ..coding_handoff import launch_coding_handoff
 from ..config import load_config, save_config, SESSIONS_DIR, active_api_keys, PAID_PLAN_MODELS
 from ..orchestrator import is_cli_agent_participant
 from .workers import AgentCatalogWorker, DiscussionWorker, SummaryWorker
@@ -647,52 +648,13 @@ class MainWindow(QMainWindow):
         )
 
     def _default_coding_handoff_launcher(self, handoff, selection):
-        agent = selection["agent"]
-        if agent not in ("codex", "antigravity"):
-            raise ValueError("Geçersiz kodlama ajanı.")
-        model = str(selection.get("model") or "").strip()
-        effort = str(selection.get("reasoning_effort") or "").strip()
-        if not re.fullmatch(r"[A-Za-z0-9_.:/+-]{1,160}", model) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", effort):
-            raise ValueError("Model veya düşünme seviyesi geçersiz karakter içeriyor.")
-        workspace = Path(selection["workspace_path"]).resolve()
-        if not workspace.is_dir():
-            raise ValueError("Seçilen hedef çalışma klasörü bulunamadı.")
-        executable = find_agent_executable(agent)
-        if not executable:
-            raise ValueError(f"{agent.capitalize()} CLI bulunamadı.")
-        handoff_file = ((self.session_dir or workspace) / f"coding_handoff_v{handoff['plan_version']}.md").resolve()
-        # Reject control characters and Windows cmd.exe metacharacters on paths passed to CLI/batch shims.
-        unsafe_path_re = re.compile(r'[\x00-\x1f&|^<>%!`";]')
-        if unsafe_path_re.search(str(workspace)) or unsafe_path_re.search(str(handoff_file)):
-            raise ValueError("Çalışma veya devir dosya yolu güvenli olmayan kabuk karakterleri içeriyor.")
-        handoff_file.write_text(
-            f"# Onaylı Uygulama Planı (v{handoff['plan_version']} · {handoff['plan_digest']})\n\n"
-            f"{handoff['application_task']}\n",
-            encoding="utf-8",
+        launch_coding_handoff(
+            handoff,
+            {**selection, "confirmed_by_user": True},
+            session_dir=self.session_dir,
+            executable_finder=find_agent_executable,
+            popen=subprocess.Popen,
         )
-        # Keep CLI argument single-line and short (Windows .cmd 8KB/shell metacharacter safe).
-        short_prompt = (
-            f"Onayli uygulama planini (v{handoff['plan_version']}, ozet {handoff['plan_digest'][:12]}) "
-            f"su dosyadan okuyup hedef calisma alaninda uygula: {handoff_file}"
-        )
-        if agent == "codex":
-            cmd = [
-                executable, "--model", model,
-                "-c", f"model_reasoning_effort={json.dumps(effort)}",
-                "-c", 'model_provider="openai"',
-                "-C", str(workspace),
-                short_prompt,
-            ]
-        else:
-            cmd = [
-                executable, "--model", model,
-                "--effort", effort,
-                "--prompt-interactive", short_prompt,
-            ]
-        popen_kwargs = {"cwd": str(workspace), "env": sanitized_agent_env()}
-        if os.name == "nt":
-            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
-        subprocess.Popen(cmd, **popen_kwargs)
 
     def check_session_routes(self, routes):
         if issue := validate_session_routes(self.cfg, routes):

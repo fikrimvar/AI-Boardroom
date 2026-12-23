@@ -21,6 +21,7 @@ import threading
 import time
 import uuid
 
+from .process_console import DEFAULT_CONSOLE, format_safe_command
 from .session_log import sanitize_state_for_export
 
 
@@ -259,6 +260,7 @@ def terminate_process_tree(
                     stderr=subprocess.DEVNULL,
                     timeout=_CLEANUP_WAIT_SECONDS,
                     check=False,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
             except (OSError, subprocess.TimeoutExpired):
                 pass
@@ -307,9 +309,16 @@ def run_managed_process(
         "errors": "replace",
     }
     if os.name == "nt":
-        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        popen_kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
     else:
         popen_kwargs["start_new_session"] = True
+
+    safe_cmd = format_safe_command(args)
+    started_at = time.monotonic()
+    DEFAULT_CONSOLE.record("command", "subprocess", "Alt süreç başlatıldı.", command=safe_cmd)
 
     job = _Win32JobObject() if os.name == "nt" else None
     stdout_chunks: list[str] = []
@@ -355,8 +364,32 @@ def run_managed_process(
             time.sleep(0.05)
         out_reader.join(timeout=2.0)
         err_reader.join(timeout=2.0)
-        return proc.returncode, "".join(stdout_chunks), "".join(stderr_chunks)
-    except BaseException:
+        stdout_text = "".join(stdout_chunks)
+        stderr_text = "".join(stderr_chunks)
+        elapsed_ms = int((time.monotonic() - started_at) * 1000)
+        if proc.returncode == 0:
+            DEFAULT_CONSOLE.record(
+                "success", "subprocess", "Alt süreç tamamlandı.",
+                command=safe_cmd, exit_code=0, duration_ms=elapsed_ms,
+            )
+        else:
+            err_code, err_msg, _ = classify_cli_error(stderr_text)
+            DEFAULT_CONSOLE.record(
+                "error", "subprocess", f"Alt süreç hata ile çıktı ({err_code}): {err_msg}",
+                command=safe_cmd, exit_code=proc.returncode, duration_ms=elapsed_ms,
+            )
+        return proc.returncode, stdout_text, stderr_text
+    except AgentCancelled:
+        elapsed_ms = int((time.monotonic() - started_at) * 1000)
+        DEFAULT_CONSOLE.record("warning", "subprocess", "Alt süreç kullanıcı/durdurma ile iptal edildi.", command=safe_cmd, duration_ms=elapsed_ms)
+        if proc is not None and (proc.poll() is None or os.name != "nt"):
+            terminate_process_tree(proc, job, job_assigned=locals().get("job_assigned", False))
+        elif job is not None:
+            job.close()
+        raise
+    except BaseException as exc:
+        elapsed_ms = int((time.monotonic() - started_at) * 1000)
+        DEFAULT_CONSOLE.record("error", "subprocess", f"Alt süreç kesildi ({type(exc).__name__}).", command=safe_cmd, duration_ms=elapsed_ms)
         if proc is not None and (proc.poll() is None or os.name != "nt"):
             terminate_process_tree(proc, job, job_assigned=locals().get("job_assigned", False))
         elif job is not None:

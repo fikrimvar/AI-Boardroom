@@ -1,0 +1,337 @@
+<!DOCTYPE html><html lang="tr"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI-Boardroom — Geçmiş</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#1D4ED8',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#EFF6FF',
+        'on-primary-container': '#1E3A8A',
+        'surface': '#F8FAFC',
+        'on-surface': '#0F172A',
+        'on-surface-variant': '#475569',
+        'surface-container-lowest': '#FFFFFF',
+        'surface-container-low': '#F1F5F9',
+        'surface-container': '#E2E8F0',
+        'outline': '#64748B',
+        'outline-variant': '#E2E8F0',
+        'success': '#047857',
+        'on-success': '#FFFFFF',
+        'success-container': '#ECFDF5',
+        'on-success-container': '#065F46',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FFFBEB',
+        'on-warning-container': '#92400E',
+        'error': '#BE123C',
+        'on-error': '#FFFFFF',
+        'error-container': '#FFF1F2',
+        'on-error-container': '#9F1239',
+        'role-architect': '#1D4ED8',
+        'role-critic': '#B45309',
+        'role-security': '#047857',
+        'role-user': '#0F172A',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '10px',
+        'lg': '12px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '48px',
+      },
+      fontFamily: {
+        'display': ['"Inter"', 'sans-serif'],
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"Fragment Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['28px', { lineHeight: '36px', letterSpacing: '-0.5px', fontWeight: '600' }],
+        'headline-lg': ['20px', { lineHeight: '28px', letterSpacing: '-0.3px', fontWeight: '600' }],
+        'headline-md': ['16px', { lineHeight: '24px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'title-sm': ['14px', { lineHeight: '20px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'body-lg': ['15px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '14px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'mono-md': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'drawer-toggle': '200ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'drawer-toggle': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'drawer-toggle': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Fragment+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased">
+
+  <div class="min-h-[1024px] flex bg-surface text-on-surface" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- Sol Sabit Navigasyon Paneli (220px) -->
+    <aside class="w-[220px] shrink-0 min-h-[1024px] bg-surface-container-lowest border-r border-outline-variant flex flex-col justify-between p-gutter-md" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <div class="flex flex-col gap-gutter-lg">
+        <div class="flex flex-col gap-gutter-xs px-gutter-xs">
+          <div class="flex items-center gap-gutter-sm">
+            <span class="w-7 h-7 rounded bg-primary text-on-primary inline-flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">forum</span>
+            </span>
+            <span class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">AI-Boardroom</span>
+          </div>
+          <p class="font-body text-body-sm text-outline" data-design-text-token="body-sm">İnsan denetimli müzakere</p>
+        </div>
+
+        <button data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" type="button" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg hover:opacity-95 transition-opacity duration-state-change">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>
+          <span data-design-text-token="label-lg">Yeni Oturum</span>
+        </button>
+
+        <nav aria-label="Ana gezinme" class="flex flex-col gap-gutter-xs">
+          <a href="../boardroom-deliberation/AIBoardroomTartisma.html" class="flex items-center gap-gutter-sm px-gutter-sm py-gutter-sm rounded text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface font-label text-label-lg transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">chat</span>
+            <span data-design-text-token="label-lg">Tartışma</span>
+          </a>
+          <a href="../implementation-plan/AIBoardroomUygulamaPlani.html" class="flex items-center gap-gutter-sm px-gutter-sm py-gutter-sm rounded text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface font-label text-label-lg transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">assignment</span>
+            <span data-design-text-token="label-lg">Uygulama Planı</span>
+          </a>
+          <a href="../session-history/AIBoardroomGecmis.html" aria-current="page" class="flex items-center gap-gutter-sm px-gutter-sm py-gutter-sm rounded bg-primary-container text-on-primary-container font-label text-label-lg transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">history</span>
+            <span data-design-text-token="label-lg">Geçmiş</span>
+          </a>
+          <a href="../board-settings/AIBoardroomKurulAyarlar.html" class="flex items-center gap-gutter-sm px-gutter-sm py-gutter-sm rounded text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface font-label text-label-lg transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">tune</span>
+            <span data-design-text-token="label-lg">Kurul ve Ayarlar</span>
+          </a>
+          <a href="../usage-logs/AIBoardroomKullanimGunluk.html" class="flex items-center gap-gutter-sm px-gutter-sm py-gutter-sm rounded text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface font-label text-label-lg transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">receipt_long</span>
+            <span data-design-text-token="label-lg">Kullanım ve Günlük</span>
+          </a>
+        </nav>
+      </div>
+
+      <div class="pt-gutter-md border-t border-outline-variant">
+        <div data-component-id="badge-success" data-component-type="badge" data-component-variant="success" role="status" class="flex items-center gap-gutter-sm px-gutter-sm py-gutter-sm rounded bg-success-container text-on-success-container">
+          <span class="w-2 h-2 rounded-full bg-success shrink-0" aria-hidden="true"></span>
+          <span class="font-label text-label-sm text-on-success-container" data-design-text-token="label-sm">Hibrit Kurul Hazır · Otomatik geçiş kapalı</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Ana İçerik -->
+    <div class="flex-1 min-w-0 flex flex-col min-h-[1024px]" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+      <!-- Üst Arama ve Durum Filtresi -->
+      <header class="sticky top-0 z-20 bg-surface-container-lowest border-b border-outline-variant px-gutter-lg py-gutter-md flex flex-wrap items-center justify-between gap-gutter-md">
+        <h1 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Oturum Geçmişi</h1>
+
+        <div class="flex flex-wrap items-center gap-gutter-sm">
+          <div class="relative flex items-center">
+            <span class="absolute left-3 text-outline pointer-events-none" aria-hidden="true">
+              <span class="material-symbols-outlined text-[18px]">search</span>
+            </span>
+            <input type="search" placeholder="Oturum veya karar ara..." aria-label="Oturumlarda ara" class="w-64 pl-9 pr-gutter-md py-gutter-xs rounded bg-surface-container-lowest border border-outline-variant font-body text-body-sm text-on-surface placeholder:text-outline focus:border-primary focus:ring-1 focus:ring-primary">
+          </div>
+
+          <div role="tablist" aria-label="Durum filtresi" class="inline-flex items-center gap-gutter-xs p-gutter-xs bg-surface-container-low rounded border border-outline-variant">
+            <button type="button" role="tab" aria-selected="true" class="px-gutter-sm py-gutter-xs rounded-sm bg-surface-container-lowest text-on-surface font-label text-label-md">
+              <span data-design-text-token="label-md">Tümü</span>
+            </button>
+            <button type="button" role="tab" aria-selected="false" class="px-gutter-sm py-gutter-xs rounded-sm text-on-surface-variant hover:text-on-surface font-label text-label-md">
+              <span data-design-text-token="label-md">Tamamlandı</span>
+            </button>
+            <button type="button" role="tab" aria-selected="false" class="px-gutter-sm py-gutter-xs rounded-sm text-on-surface-variant hover:text-on-surface font-label text-label-md">
+              <span data-design-text-token="label-md">Yarım Kaldı</span>
+            </button>
+            <button type="button" role="tab" aria-selected="false" class="px-gutter-sm py-gutter-xs rounded-sm text-on-surface-variant hover:text-on-surface font-label text-label-md">
+              <span data-design-text-token="label-md">Revizyon</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- İki Sütunlu Master-Detail Düzeni -->
+      <div class="flex-1 min-w-0 flex">
+
+        <!-- Sol Liste (380px) -->
+        <section aria-label="Oturum listesi" class="w-[380px] shrink-0 border-r border-outline-variant bg-surface p-gutter-md flex flex-col gap-gutter-sm">
+
+          <!-- Kart 1 (Seçili): Tamamlandı -->
+          <article class="bg-surface-container-lowest border border-primary rounded-lg p-gutter-md flex flex-col gap-gutter-xs">
+            <div class="flex items-start justify-between gap-gutter-sm">
+              <h2 class="font-title text-title-sm text-on-surface" data-design-text-token="title-sm">
+                Yerel Oturum Günlüğü ve Geri Çalma Mimarisi
+              </h2>
+              <span class="shrink-0 px-gutter-sm py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm" data-design-text-token="label-sm">
+                Tamamlandı
+              </span>
+            </div>
+            <div class="flex flex-wrap items-center gap-gutter-sm text-outline font-mono text-mono-sm tabular-nums">
+              <span data-design-text-token="mono-sm">22 Ara 2026 · 14:25</span>
+              <span data-design-text-token="mono-sm">2/2 tur</span>
+              <span class="px-1.5 py-0.5 rounded-sm bg-surface-container-low text-on-surface-variant" data-design-text-token="mono-sm">v1</span>
+            </div>
+          </article>
+
+          <!-- Kart 2: Yarım Kaldı (Devam Et kısayolu ile) -->
+          <article class="bg-surface-container-lowest border border-outline-variant rounded-lg p-gutter-md flex flex-col gap-gutter-sm">
+            <div class="flex items-start justify-between gap-gutter-sm">
+              <h2 class="font-title text-title-sm text-on-surface" data-design-text-token="title-sm">
+                Eklenti Yetki Modeli ve Sandbox Sınırları
+              </h2>
+              <span class="shrink-0 px-gutter-sm py-0.5 rounded-full bg-error-container text-on-error-container font-label text-label-sm" data-design-text-token="label-sm">
+                Yarım Kaldı
+              </span>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-gutter-sm">
+              <div class="flex items-center gap-gutter-sm text-outline font-mono text-mono-sm tabular-nums">
+                <span data-design-text-token="mono-sm">21 Ara 2026 · 18:10</span>
+                <span data-design-text-token="mono-sm">1/3 tur</span>
+              </div>
+              <a href="../boardroom-deliberation/AIBoardroomTartisma.html" class="inline-flex items-center justify-center px-gutter-sm py-gutter-xs rounded bg-primary text-on-primary font-label text-label-md hover:opacity-95 transition-opacity duration-state-change">
+                <span data-design-text-token="label-md">Devam Et</span>
+              </a>
+            </div>
+          </article>
+
+          <!-- Kart 3: Plan Bekliyor / Revizyon -->
+          <article class="bg-surface-container-lowest border border-outline-variant rounded-lg p-gutter-md flex flex-col gap-gutter-xs">
+            <div class="flex items-start justify-between gap-gutter-sm">
+              <h2 class="font-title text-title-sm text-on-surface" data-design-text-token="title-sm">
+                Çoklu Çalışma Alanı Senkronizasyon Protokolü
+              </h2>
+              <span class="shrink-0 px-gutter-sm py-0.5 rounded-full bg-warning-container text-on-warning-container font-label text-label-sm" data-design-text-token="label-sm">
+                Plan Bekliyor
+              </span>
+            </div>
+            <div class="flex flex-wrap items-center gap-gutter-sm text-outline font-mono text-mono-sm tabular-nums">
+              <span data-design-text-token="mono-sm">19 Ara 2026 · 11:05</span>
+              <span data-design-text-token="mono-sm">3/3 tur</span>
+              <span class="px-1.5 py-0.5 rounded-sm bg-surface-container-low text-on-surface-variant" data-design-text-token="mono-sm">v2 · Revizyon</span>
+            </div>
+          </article>
+
+        </section>
+
+        <!-- Sağ Önizleme Alanı -->
+        <main class="flex-1 min-w-0 p-gutter-lg flex flex-col gap-gutter-md">
+
+          <!-- Üst Aksiyon Çubuğu -->
+          <div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-gutter-md flex flex-wrap items-center justify-between gap-gutter-sm">
+            <div class="flex flex-col gap-gutter-xs">
+              <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">
+                Yerel Oturum Günlüğü ve Geri Çalma Mimarisi
+              </h2>
+              <span class="font-mono text-mono-sm text-outline tabular-nums" data-design-text-token="mono-sm">22 Ara 2026 · Plan v1 · 2/2 tur tamamlandı</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-gutter-sm">
+              <a href="../boardroom-deliberation/AIBoardroomTartisma.html" class="inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded bg-primary text-on-primary font-label text-label-md hover:opacity-95">
+                <span data-design-text-token="label-md">Kaldığı Yerden Devam Et</span>
+              </a>
+              <a href="../implementation-plan/AIBoardroomUygulamaPlani.html" class="inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded bg-surface-container-lowest border border-outline-variant text-on-surface font-label text-label-md hover:bg-surface-container-low">
+                <span data-design-text-token="label-md">Planı Aç</span>
+              </a>
+              <button type="button" class="px-gutter-md py-gutter-xs rounded bg-surface-container-lowest border border-outline-variant text-on-surface font-label text-label-md hover:bg-surface-container-low">
+                <span data-design-text-token="label-md">Markdown/HTML Dışa Aktar</span>
+              </button>
+              <button type="button" class="px-gutter-md py-gutter-xs rounded bg-error-container text-on-error-container border border-outline-variant font-label text-label-md hover:bg-error hover:text-on-error">
+                <span data-design-text-token="label-md">Sil</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Katılımcı ve Başkan Kimlikleri -->
+          <section class="bg-surface-container-lowest border border-outline-variant rounded-lg p-gutter-md flex flex-col gap-gutter-sm">
+            <h3 class="font-title text-title-sm text-on-surface" data-design-text-token="title-sm">Kurul Bileşimi</h3>
+            <div class="flex flex-wrap items-center gap-gutter-sm">
+              <span class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-surface border border-outline-variant font-body text-body-sm text-on-surface">
+                <span data-design-text-token="body-sm">Mimar</span>
+                <span class="font-mono text-mono-sm text-outline" data-design-text-token="mono-sm">Codex CLI</span>
+              </span>
+              <span class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-surface border border-outline-variant font-body text-body-sm text-on-surface">
+                <span data-design-text-token="body-sm">Eleştirmen</span>
+                <span class="font-mono text-mono-sm text-outline" data-design-text-token="mono-sm">Antigravity CLI</span>
+              </span>
+              <span class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-surface border border-outline-variant font-body text-body-sm text-on-surface">
+                <span data-design-text-token="body-sm">Güvenlik Denetçisi</span>
+                <span class="font-mono text-mono-sm text-outline" data-design-text-token="mono-sm">OpenRouter API</span>
+              </span>
+              <span class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-primary-container border border-outline-variant font-body text-body-sm text-on-primary-container">
+                <span data-design-text-token="body-sm">Başkan</span>
+                <span class="font-mono text-mono-sm" data-design-text-token="mono-sm">Antigravity CLI</span>
+              </span>
+            </div>
+          </section>
+
+          <!-- Plan / Rapor Önizlemesi -->
+          <section class="bg-surface-container-lowest border border-outline-variant rounded-lg p-gutter-lg flex flex-col gap-gutter-sm">
+            <h3 class="font-title text-title-sm text-on-surface" data-design-text-token="title-sm">Oturum Özeti ve Plan Önizlemesi</h3>
+            <p class="font-body text-body-md text-on-surface max-w-prose text-pretty" data-design-text-token="body-md">
+              İki müzakere turu sonunda kurul; ekleme-tabanlı SQLite olay günlüğü, kesilen CLI yanıtları için ayrı <code class="font-mono text-mono-sm bg-surface-container-low px-1 rounded-sm">incomplete</code> durumu ve günlüklerde gizli bilgi maskelemesi üzerinde uzlaştı.
+            </p>
+            <div class="bg-surface border border-outline-variant rounded p-gutter-md flex flex-col gap-gutter-xs">
+              <span class="font-label text-label-md text-on-surface" data-design-text-token="label-md">Plan v1 Öne Çıkan Maddeler</span>
+              <ul class="list-disc pl-gutter-md flex flex-col gap-gutter-xs font-body text-body-sm text-on-surface-variant">
+                <li data-design-text-token="body-sm">Kullan: SQLite WAL modu + ortak AgentAdapter arayüzü</li>
+                <li data-design-text-token="body-sm">Yap: Sıra numaralı kayıt ve insan onaylı tur geçişi</li>
+                <li data-design-text-token="body-sm">Doğrula: Kısmi yanıt izolasyonu birim testi</li>
+              </ul>
+            </div>
+          </section>
+
+        </main>
+
+      </div>
+    </div>
+
+  </div>
+
+
+</body></html>

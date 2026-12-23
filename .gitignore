@@ -12,3 +12,5 @@ __pycache__/
 /JURI_DEMO/
 /AI_BOARDROOM_JURI_DEMO.zip
 /v2docs/
+frontend/node_modules/
+design/stitch/exports/*.zip

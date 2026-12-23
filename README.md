@@ -1,34 +1,38 @@
 # AI-Boardroom
 
-**İnsan denetimli çoklu model müzakeresi ve karar desteği**
+**İnsan denetimli çoklu model müzakeresi, hibrit CLI ajan kurulu ve MCP karar platformu (`v2.3.0`)**
 
-AI-Boardroom, farklı yapay zekâ modellerini aynı tartışma panelinde bir araya getiren Python ve PyQt6 masaüstü uygulamasıdır. Konuyu, uzmanlık rollerini ve tur sayısını siz belirlersiniz. Katılımcılar gerekçeli görüşler sunar, birbirinin sorularını ele alır ve önerilere destek veya itiraz bildirir. Sonuçta konuşmaları ve dayanaklarını inceleyebileceğiniz bir rapor oluşur.
+AI-Boardroom, **OpenRouter API modellerini** ve yerel abonelikli kodlama ajanlarını (**Codex CLI** ve **Antigravity CLI**) aynı tartışma masasında bir araya getiren yerel masaüstü/web uygulaması ve resmî **MCP (`stdio`)** sunucusudur. Konuyu, uzmanlık rollerini, başkan seçimini ve tur sayısını siz belirlersiniz. Katılımcılar salt okunur sınır içinde gerekçeli görüşler sunar, birbirinin sorularını ele alır ve önerilere destek veya itiraz bildirir. Otomatik model/sağlayıcı geçişi varsayılan olarak kapalıdır; nihai plan yalnızca açık onayınızla üretilir ve sonrasında **Planı Kaydet**, **Planı Revize Et** veya açık onaylı **Kodlama Ajanına Devret** seçeneklerinden birini seçersiniz.
 
-İlk açılışta **Tartışma**, **Uygulama Planı** ve **Geçmiş Kayıtlar** görünür. Model, kota ve API ayarları **Ayrıntıları Aç** düğmesinin altında bulunur. **Uygulama Görevini Kopyala** ile işi üstlenecek kişiye veya yapay zekâya verilecek görev metnini alın. **Okunabilir Rapor** ile oturumdaki plan, karar, itiraz ve soruları içeriği değiştirmeden insan gözüne uygun düzende (tarayıcıda açılan HTML veya sade Markdown) inceleyin; **Tam Raporu Göster / Kaydet** ile konuşma dökümünü, uzlaşı durumunu ve API günlüğünü alın.
+**v2.3.0 Yenilikleri:**
+- **Modern Masaüstü / Web Arayüzü (`FastAPI + SSE + React/Tailwind + pywebview`):** Siyah konsol penceresi açmadan sessiz başlatma, **Açık / Koyu / Sistem** tema desteği, taşınabilir/boyutlandırılabilir modallar, sürüklenebilir Canlı Aktivite çekmecesi ve kalıcı pencere konumu. *(Eski PyQt6 arayüzü `--qt` parametresiyle yedek olarak korunur.)*
+- **Hibrit Kurul (`OpenRouter API + Codex CLI + Antigravity CLI`):** Aynı oturumda hem API modelleri hem de yerel CLI abonelik ajanları bağımsız model, düşünme seviyesi (`reasoning_effort`) ve izole oturum kimliğiyle görev alabilir; salt okunur çalışma doğrulanamayan CLI ajanı çalıştırılmaz.
+- **Salt Okunur Süreç Konsolu:** `Kullanım ve Günlük → Süreç Konsolu` sekmesinde arka planda çalışan CLI komutları, çıkış kodları ve gizlilik filtresinden geçirilmiş hata özetleri canlı izlenir.
+- **Resmî MCP `stdio` Sunucusu:** Codex ve Antigravity içinden aynı tartışma motorunu yönetmek için 17 araç, 3 gizlilik filtreli kaynak ve 2 istem sunar. Kurulum ayrıntıları için [MCP_KURULUM.md](MCP_KURULUM.md) dosyasına bakın.
 
-**API Ayarları** bölümünden kullanım katmanını ve anahtarları düzenleyebilirsiniz. Bekleme ve yedek model seçenekleri **Gelişmiş Yönlendirme Ayarları** altında bulunur. Bir oturum yarıda kalırsa **Uygulama Planı** sekmesinde mevcut kayıt, **Geçmiş Kayıtlar** bölümünde de oturumun durumu ve varsa son hata görünür.
+## Ekran görüntüleri (`v2.3.0` Modern Arayüz)
 
-> **`v2.1` hedefleri** arasında, uygun kullanıcıların izniyle ChatGPT planından karşılanabilen OpenAI Responses API çağrıları için **Sign in with ChatGPT (OAuth/PKCE)** desteğini incelemek ve müzakere motorunu **MCP** ile kodlama ajanlarına bağlamak var. Diğer sağlayıcılar kendi API bağlantılarıyla çalışır. [Yol Haritası](YOL_HARITASI.md) · [OpenAI entegrasyon belgesi](https://developers.openai.com/siwc/token-sharing-open-source)
+### Tartışma ve oturum başlangıcı (Açık tema)
+![Modern tartışma ekranı](tools/docs/giris.png)
 
-## Ekran görüntüleri
+### Kurul ve ayarlar — Hibrit CLI ajan bağlantısı ve canlı model seçimi
+![Hibrit katılımcı ve CLI ajan ayarları](tools/docs/ayarlar_2.png)
 
-### Tartışma ekranı
-![Tartışma başlangıç ekranı](tools/docs/giris.png)
+### Başkan seçimi ve OpenRouter model kütüphanesi
+![Başkan seçimi ve OpenRouter model kütüphanesi](tools/docs/ayarlar_1.png)
 
-### Geçmiş kayıtlar · Özet ve uygulama planı
-![Geçmiş kayıtlar, özet ve uygulama planı görünümü](tools/docs/gecmis.png)
+### Uygulama planı, Plan Kontrolü ve 3 nihai karar (Koyu tema)
+![Koyu tema uygulama planı ve plan kontrolü](tools/docs/plan_koyu.png)
 
-### Okunabilir oturum raporu (HTML · özet kartları)
+### Oturum geçmişi ve kaldığı yerden devam
+![Oturum geçmişi ve önizleme](tools/docs/gecmis.png)
+
+### Kullanım ve günlük · Salt okunur Süreç Konsolu
+![Salt okunur Süreç Konsolu](tools/docs/konsol.png)
+
+### Okunabilir oturum raporu (HTML dışa aktarım)
 ![Okunabilir oturum raporu üst özet kartları ve hızlı gezinme](tools/docs/okuma_1.png)
-
-### Okunabilir oturum raporu (HTML · kararlar ve açık itirazlar)
 ![Okunabilir oturum raporu kararlar, görüş ayrılıkları ve açık itirazlar görünümü](tools/docs/okuma_2.png)
-
-### Kurul ve rol ayarları
-![Başkan ve katılımcı rol ayarları](tools/docs/ayarlar_2.png)
-
-### Model kütüphanesi
-![Model kütüphanesi ve fiyat tablosu](tools/docs/ayarlar_1.png)
 
 ## Tartışma nasıl ilerler?
 
@@ -54,9 +58,12 @@ py -3.12 -m venv .venv
 
 | Başlatıcı | Kullanım |
 | --- | --- |
-| `Baslat.bat` | Uygulamayı açar. Gerçek kullanımda sağlayıcı anahtarınızı **Ayarlar** bölümüne girin. |
-| `.\Baslat.bat --kisayol` | PowerShell’den simgeli **AI-Boardroom** masaüstü kısayolunu oluşturur veya günceller. Kısayol uygulamayı konsol penceresi açmadan başlatır. |
+| `Baslat.bat` | Modern Web/pywebview masaüstü arayüzünü sessiz başlatır (siyah konsol açılmaz). |
+| `.\Baslat.bat --browser` | Modern arayüzü varsayılan tarayıcınızda (`127.0.0.1`) açar. |
+| `.\Baslat.bat --qt` | Eski PyQt6 masaüstü arayüzünü yedek olarak açar. |
+| `.\Baslat.bat --kisayol` | PowerShell’den simgeli **AI-Boardroom** masaüstü kısayolunu oluşturur veya günceller. |
 | `Test.bat` | Çevrimdışı otomatik testleri çalıştırır. |
+| `python -m ai_boardroom.mcp_server` | Codex ve Antigravity için resmî MCP `stdio` sunucusunu başlatır ([MCP_KURULUM.md](MCP_KURULUM.md)). |
 
 Komut satırından çalıştırmak için `.\.venv\Scripts\python.exe -m ai_boardroom` kullanabilirsiniz.
 

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AI-Boardroom — İnsan denetimli müzakere</title>
+    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+    <script>
+      (function () {
+        try {
+          var metaTheme = document.querySelector('meta[name="boardroom-theme"]');
+          var pref = (metaTheme && metaTheme.getAttribute('content')) || localStorage.getItem('ai_boardroom_theme') || 'light';
+          var isDark = pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          if (isDark) document.documentElement.classList.add('dark');
+        } catch (e) {}
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Fragment+Mono&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-CosGvhMI.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-D85p5UM2.css">
+  </head>
+  <body class="bg-surface text-on-surface font-body antialiased">
+    <div id="root"></div>
+  </body>
+</html>

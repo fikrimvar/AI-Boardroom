@@ -1,0 +1,222 @@
+<!DOCTYPE html><html lang="tr"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI-Boardroom — Kodlama Ajanına Devret</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#1D4ED8',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#EFF6FF',
+        'on-primary-container': '#1E3A8A',
+        'surface': '#F8FAFC',
+        'on-surface': '#0F172A',
+        'on-surface-variant': '#475569',
+        'surface-container-lowest': '#FFFFFF',
+        'surface-container-low': '#F1F5F9',
+        'surface-container': '#E2E8F0',
+        'outline': '#64748B',
+        'outline-variant': '#E2E8F0',
+        'success': '#047857',
+        'on-success': '#FFFFFF',
+        'success-container': '#ECFDF5',
+        'on-success-container': '#065F46',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FFFBEB',
+        'on-warning-container': '#92400E',
+        'error': '#BE123C',
+        'on-error': '#FFFFFF',
+        'error-container': '#FFF1F2',
+        'on-error-container': '#9F1239',
+        'role-architect': '#1D4ED8',
+        'role-critic': '#B45309',
+        'role-security': '#047857',
+        'role-user': '#0F172A',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '10px',
+        'lg': '12px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '48px',
+      },
+      fontFamily: {
+        'display': ['"Inter"', 'sans-serif'],
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"Fragment Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['28px', { lineHeight: '36px', letterSpacing: '-0.5px', fontWeight: '600' }],
+        'headline-lg': ['20px', { lineHeight: '28px', letterSpacing: '-0.3px', fontWeight: '600' }],
+        'headline-md': ['16px', { lineHeight: '24px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'title-sm': ['14px', { lineHeight: '20px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'body-lg': ['15px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '14px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'mono-md': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'drawer-toggle': '200ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'drawer-toggle': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'drawer-toggle': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Fragment+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased">
+
+  <div class="min-h-[1024px] flex items-center justify-center bg-surface p-gutter-xl" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- Ayrı Diyalog Görünümü: Kodlama Ajanına Devret Modalı -->
+    <main class="w-full max-w-xl bg-surface-container-lowest border border-outline-variant rounded-lg p-gutter-lg flex flex-col gap-gutter-md" role="dialog" aria-labelledby="modal-heading">
+
+      <header class="flex items-start justify-between gap-gutter-md border-b border-outline-variant pb-gutter-md">
+        <div class="flex flex-col gap-gutter-xs">
+          <h1 id="modal-heading" class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">
+            Planı Kodlama Ajanına Devret (Açık Onay Gerekli)
+          </h1>
+          <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">
+            Onaylanan uygulama planını seçilen yerel kodlama ajanına aktarır.
+          </p>
+        </div>
+        <button type="button" aria-label="Diyalogu kapat" class="w-8 h-8 rounded inline-flex items-center justify-center text-on-surface-variant hover:bg-surface-container-low transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+        </button>
+      </header>
+
+      <!-- Salt Okunur Özet Kutusu -->
+      <section aria-label="Plan özeti" class="bg-surface border border-outline-variant rounded p-gutter-md flex flex-wrap items-center justify-between gap-gutter-sm">
+        <div class="flex items-center gap-gutter-sm">
+          <span class="px-gutter-sm py-gutter-xs rounded-sm bg-primary-container text-on-primary-container font-mono text-mono-sm" data-design-text-token="mono-sm">Plan v1</span>
+          <span class="font-body text-body-sm text-on-surface" data-design-text-token="body-sm">Yerel Oturum Günlüğü Mimarisi</span>
+        </div>
+        <span class="font-mono text-mono-sm text-outline tabular-nums" data-design-text-token="mono-sm">Doğrulama: sha256:9f4c...2a1e</span>
+      </section>
+
+      <!-- Form Alanları -->
+      <form class="flex flex-col gap-gutter-md">
+        <label class="flex flex-col gap-gutter-xs">
+          <span class="font-label text-label-md text-on-surface" data-design-text-token="label-md">Kodlama Ajanı</span>
+          <select class="w-full px-gutter-md py-gutter-sm rounded bg-surface-container-lowest border border-outline-variant text-on-surface font-body text-body-md focus:border-primary focus:ring-1 focus:ring-primary">
+            <option selected>Codex CLI</option>
+            <option>Antigravity CLI</option>
+          </select>
+        </label>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md">
+          <label class="flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-md text-on-surface" data-design-text-token="label-md">Model</span>
+            <select class="w-full px-gutter-md py-gutter-sm rounded bg-surface-container-lowest border border-outline-variant text-on-surface font-mono text-mono-md focus:border-primary focus:ring-1 focus:ring-primary">
+              <option selected>ornek-model-alpha</option>
+              <option>ornek-model-beta</option>
+            </select>
+          </label>
+
+          <label class="flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-md text-on-surface" data-design-text-token="label-md">Düşünme Seviyesi</span>
+            <select class="w-full px-gutter-md py-gutter-sm rounded bg-surface-container-lowest border border-outline-variant text-on-surface font-body text-body-md focus:border-primary focus:ring-1 focus:ring-primary">
+              <option selected>high</option>
+              <option>medium</option>
+              <option>low</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="flex flex-col gap-gutter-xs">
+          <span class="font-label text-label-md text-on-surface" data-design-text-token="label-md">Hedef Çalışma Klasörü</span>
+          <div class="flex items-center gap-gutter-sm">
+            <input type="text" value="proje-calisma-alani" class="flex-1 px-gutter-md py-gutter-sm rounded bg-surface-container-lowest border border-outline-variant text-on-surface font-mono text-mono-md focus:border-primary focus:ring-1 focus:ring-primary">
+            <button type="button" class="px-gutter-md py-gutter-sm rounded bg-surface-container-lowest border border-outline-variant text-on-surface font-label text-label-md hover:bg-surface-container-low transition-colors duration-state-change">
+              <span data-design-text-token="label-md">Klasör Seç</span>
+            </button>
+          </div>
+        </label>
+
+        <!-- Zorunlu Açık Onay Kutusu -->
+        <label class="flex items-start gap-gutter-sm p-gutter-md rounded bg-warning-container border border-outline-variant cursor-pointer">
+          <input id="standalone-consent" type="checkbox" class="mt-0.5 rounded border-outline text-primary focus:ring-primary">
+          <span class="font-body text-body-sm text-on-surface" data-design-text-token="body-sm">
+            Bu planın seçilen çalışma klasöründe dosya yazma/kodlama yetkisiyle başlatılmasını onaylıyorum.
+          </span>
+        </label>
+
+        <!-- Alt Düğmeler -->
+        <footer class="flex items-center justify-end gap-gutter-sm pt-gutter-sm border-t border-outline-variant">
+          <!-- COMPONENT: button-secondary -->
+          <a data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" href="../implementation-plan/AIBoardroomUygulamaPlani.html" class="px-gutter-md py-gutter-sm rounded bg-surface-container-lowest border border-outline-variant text-on-surface font-label text-label-lg hover:bg-surface-container-low transition-colors duration-state-change inline-flex items-center justify-center">
+            <span data-design-text-token="label-lg">Vazgeç</span>
+          </a>
+
+          <!-- COMPONENT: button-primary -->
+          <button id="standalone-start-btn" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" disabled class="px-gutter-md py-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg disabled:opacity-45 disabled:cursor-not-allowed transition-opacity duration-state-change">
+            <span data-design-text-token="label-lg">Kodlamayı Başlat</span>
+          </button>
+        </footer>
+      </form>
+
+    </main>
+
+  </div>
+
+  <script>
+    (function () {
+      const check = document.getElementById('standalone-consent');
+      const btn = document.getElementById('standalone-start-btn');
+      if (check && btn) {
+        check.addEventListener('change', function () {
+          btn.disabled = !check.checked;
+        });
+      }
+    })();
+  </script>
+
+
+</body></html>

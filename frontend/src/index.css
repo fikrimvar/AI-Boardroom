@@ -1,0 +1,152 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Light Theme — exact Stitch DESIGN.md tokens */
+:root {
+  color-scheme: light;
+  --c-primary: 29 78 216;
+  --c-on-primary: 255 255 255;
+  --c-primary-container: 239 246 255;
+  --c-on-primary-container: 30 58 138;
+  --c-primary-border: 191 219 254;
+
+  --c-surface: 248 250 252;
+  --c-on-surface: 15 23 42;
+  --c-on-surface-variant: 71 85 105;
+  --c-surface-container-lowest: 255 255 255;
+  --c-surface-container-low: 241 245 249;
+  --c-surface-container: 226 232 240;
+  --c-outline: 100 116 139;
+  --c-outline-variant: 226 232 240;
+
+  --c-success: 4 120 87;
+  --c-on-success: 255 255 255;
+  --c-success-container: 236 253 245;
+  --c-on-success-container: 6 95 70;
+  --c-success-border: 167 243 208;
+
+  --c-warning: 180 83 9;
+  --c-on-warning: 255 255 255;
+  --c-warning-container: 255 251 235;
+  --c-on-warning-container: 146 64 14;
+  --c-warning-border: 253 230 138;
+
+  --c-error: 190 18 60;
+  --c-on-error: 255 255 255;
+  --c-error-container: 255 241 242;
+  --c-on-error-container: 159 18 57;
+  --c-error-border: 254 205 211;
+
+  --c-role-architect: 29 78 216;
+  --c-role-critic: 180 83 9;
+  --c-role-security: 4 120 87;
+  --c-role-user: 15 23 42;
+}
+
+/* Dark Theme — calm, high-contrast Linear/Notion-style slate palette */
+html.dark {
+  color-scheme: dark;
+  --c-primary: 59 130 246;
+  --c-on-primary: 255 255 255;
+  --c-primary-container: 23 37 84;
+  --c-on-primary-container: 191 219 254;
+  --c-primary-border: 30 64 175;
+
+  --c-surface: 11 17 32;
+  --c-on-surface: 241 245 249;
+  --c-on-surface-variant: 148 163 184;
+  --c-surface-container-lowest: 17 24 39;
+  --c-surface-container-low: 30 41 59;
+  --c-surface-container: 51 65 85;
+  --c-outline: 148 163 184;
+  --c-outline-variant: 39 52 73;
+
+  --c-success: 16 185 129;
+  --c-on-success: 255 255 255;
+  --c-success-container: 6 78 59;
+  --c-on-success-container: 167 243 208;
+  --c-success-border: 6 95 70;
+
+  --c-warning: 245 158 11;
+  --c-on-warning: 15 23 42;
+  --c-warning-container: 69 26 3;
+  --c-on-warning-container: 253 230 138;
+  --c-warning-border: 146 64 14;
+
+  --c-error: 244 63 94;
+  --c-on-error: 255 255 255;
+  --c-error-container: 76 5 25;
+  --c-on-error-container: 254 205 211;
+  --c-error-border: 136 19 55;
+
+  --c-role-architect: 96 165 250;
+  --c-role-critic: 251 191 36;
+  --c-role-security: 52 211 153;
+  --c-role-user: 226 232 240;
+}
+
+@layer base {
+  html, body, #root {
+    height: 100%;
+  }
+  body {
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Clean Markdown prose styling driven by theme CSS variables */
+.boardroom-md h1, .boardroom-md h2, .boardroom-md h3 {
+  font-weight: 600;
+  color: rgb(var(--c-on-surface));
+  margin-top: 0.75rem;
+  margin-bottom: 0.35rem;
+}
+.boardroom-md h1 { font-size: 16px; line-height: 24px; }
+.boardroom-md h2 { font-size: 15px; line-height: 22px; }
+.boardroom-md h3 { font-size: 14px; line-height: 20px; }
+.boardroom-md p {
+  margin-bottom: 0.5rem;
+  line-height: 1.6;
+  color: rgb(var(--c-on-surface));
+}
+.boardroom-md p:last-child { margin-bottom: 0; }
+.boardroom-md ul, .boardroom-md ol {
+  padding-left: 1.25rem;
+  margin-bottom: 0.5rem;
+}
+.boardroom-md ul { list-style-type: disc; }
+.boardroom-md ol { list-style-type: decimal; }
+.boardroom-md li {
+  margin-bottom: 0.25rem;
+  line-height: 1.55;
+  color: rgb(var(--c-on-surface));
+}
+.boardroom-md code {
+  font-family: "Fragment Mono", ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  background: rgb(var(--c-surface-container-low));
+  color: rgb(var(--c-on-surface));
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.boardroom-md pre {
+  background: rgb(var(--c-surface-container-low));
+  border: 1px solid rgb(var(--c-outline-variant));
+  border-radius: 8px;
+  padding: 10px 12px;
+  overflow-x: auto;
+  margin: 0.5rem 0;
+}
+.boardroom-md pre code {
+  background: transparent;
+  padding: 0;
+}
+.boardroom-md strong {
+  font-weight: 600;
+  color: rgb(var(--c-on-surface));
+}
