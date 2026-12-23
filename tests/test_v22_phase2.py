@@ -599,6 +599,17 @@ class AgentBridgeIntegrationTests(unittest.TestCase):
                 command_runner=lambda *_a, **_kw: (_ for _ in ()).throw(AgentCleanupError()),
             )
 
+    def test_effort_scaled_timeout_and_custom_override(self):
+        from ai_boardroom.agent_transport import recommended_timeout_for_effort
+
+        self.assertEqual(recommended_timeout_for_effort("low"), 240.0)
+        self.assertEqual(recommended_timeout_for_effort("medium"), 300.0)
+        self.assertEqual(recommended_timeout_for_effort("high"), 420.0)
+        self.assertEqual(recommended_timeout_for_effort("xhigh"), 600.0)
+        self.assertEqual(recommended_timeout_for_effort("max"), 600.0)
+        # Explicit caller override (e.g., short test timeout) is never silently inflated
+        self.assertEqual(recommended_timeout_for_effort("high", base_timeout=15.0), 15.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -34,7 +34,34 @@ _SECRET_ENV_RE = re.compile(
     re.I,
 )
 _DEFAULT_TIMEOUT_SECONDS = 300.0
+_EFFORT_TIMEOUT_SECONDS = {
+    "low": 240.0,
+    "medium": 300.0,
+    "high": 420.0,
+    "xhigh": 600.0,
+    "max": 600.0,
+    "ultra": 600.0,
+    "persistent": 600.0,
+}
+_LIVE_ACTIVITY_GRACE_SECONDS = 120.0
+_LIVE_ACTIVITY_WINDOW_SECONDS = 60.0
 _CLEANUP_WAIT_SECONDS = 5.0
+
+
+def recommended_timeout_for_effort(
+    reasoning_effort: str | None,
+    base_timeout: float = _DEFAULT_TIMEOUT_SECONDS,
+) -> float:
+    """Return an effort-scaled timeout when using the default base timeout.
+
+    Explicit caller-supplied custom timeouts (e.g., short test timeouts or user overrides)
+    are preserved unchanged.
+    """
+    base = max(1.0, float(base_timeout))
+    if abs(base - _DEFAULT_TIMEOUT_SECONDS) > 1e-6:
+        return base
+    key = str(reasoning_effort or "").strip().lower()
+    return _EFFORT_TIMEOUT_SECONDS.get(key, base)
 
 ANTIGRAVITY_READONLY_DENY_TOOLS = (
     "command(*)",
@@ -323,11 +350,17 @@ def run_managed_process(
     job = _Win32JobObject() if os.name == "nt" else None
     stdout_chunks: list[str] = []
     stderr_chunks: list[str] = []
+    activity_lock = threading.Lock()
+    activity_state = {"last": started_at}
 
     def _drain(stream, sink):
         try:
-            if stream is not None:
-                sink.append(stream.read())
+            if stream is None:
+                return
+            for chunk in iter(stream.readline, ""):
+                sink.append(chunk)
+                with activity_lock:
+                    activity_state["last"] = time.monotonic()
         except OSError:
             pass
 
@@ -353,14 +386,27 @@ def run_managed_process(
         err_reader = threading.Thread(target=_drain, args=(proc.stderr, stderr_chunks), daemon=True)
         out_reader.start()
         err_reader.start()
-        deadline = time.monotonic() + max(1.0, float(timeout_seconds))
+        base_timeout = max(1.0, float(timeout_seconds))
+        base_deadline = time.monotonic() + base_timeout
+        max_deadline = base_deadline + (_LIVE_ACTIVITY_GRACE_SECONDS if base_timeout >= 60.0 else 0.0)
         while proc.poll() is None:
             if cancel_event is not None and cancel_event.is_set():
                 terminate_process_tree(proc, job, job_assigned=job_assigned)
                 raise AgentCancelled()
-            if time.monotonic() >= deadline:
+            now_ts = time.monotonic()
+            with activity_lock:
+                last_act = activity_state["last"]
+            timed_out = (now_ts >= max_deadline) or (
+                now_ts >= base_deadline and (now_ts - last_act) >= _LIVE_ACTIVITY_WINDOW_SECONDS
+            )
+            if timed_out:
                 terminate_process_tree(proc, job, job_assigned=job_assigned)
-                raise AgentTransportError("timeout", "Abonelik ajanının yanıt süresi doldu.", retryable=True)
+                raise AgentTransportError(
+                    "timeout",
+                    "Abonelik ajanının yanıt süresi doldu. Aynı modelle yeniden deneyebilir veya "
+                    "Ayarlar'dan düşünme seviyesini (ör. high → medium) ya da daha hızlı bir modeli seçebilirsiniz.",
+                    retryable=True,
+                )
             time.sleep(0.05)
         out_reader.join(timeout=2.0)
         err_reader.join(timeout=2.0)

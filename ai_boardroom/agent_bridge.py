@@ -23,6 +23,7 @@ from .agent_transport import (
     AgentCancelled,
     AgentCleanupError,
     AgentTransportError,
+    recommended_timeout_for_effort,
     run_agent_turn,
 )
 from .cli_session import CommandError
@@ -255,6 +256,7 @@ class AgentBridge:
 
         merged_cancel, watcher, watch_done = self._combined_cancel_event(engine)
         started = time.monotonic()
+        effective_timeout = recommended_timeout_for_effort(effort, self.timeout_seconds)
         self._emit_activity(
             "attempt",
             provider=f"cli:{agent}",
@@ -265,7 +267,7 @@ class AgentBridge:
             attempt_limit=1,
             candidate_index=1,
             candidate_count=1,
-            timeout_seconds=self.timeout_seconds,
+            timeout_seconds=effective_timeout,
         )
         try:
             executable = self._executable_finder(agent)
@@ -293,7 +295,7 @@ class AgentBridge:
                 reasoning_effort=effort,
                 cwd=self.workspace_dir,
                 session_id=saved_session_id,
-                timeout_seconds=self.timeout_seconds,
+                timeout_seconds=effective_timeout,
                 cancel_event=merged_cancel,
                 readonly_verified=bool(info.get("readonly_supported")),
                 use_sandbox_flag=bool(info.get("use_sandbox_flag")),
