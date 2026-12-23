@@ -1,14 +1,7 @@
-# AI-Boardroom — Google Stitch Tasarım Dosyaları
+# AI-Boardroom Modern Arayüz Tasarım Rehberi
 
-Google Stitch'ten dışa aktardığınız dosyaları aşağıdaki alt klasörlere yerleştirebilirsiniz:
+Bu klasör, `v2.3.0` modern masaüstü/web arayüzünün (`frontend/` ve `ai_boardroom/web/static/`) görsel dilini ve bileşen ilkelerini tanımlayan tasarım sistemini barındırır:
 
-- `DESIGN.md` — Stitch tasarım sistemi dosyası (varsa bu klasörün köküne)
-- `exports/01-discussion/` — Ana Tartışma ekranı (HTML/CSS/React kodu + ekran görüntüsü)
-- `exports/02-plan/` — Uygulama Planı ekranı ve Kodlama Ajanına Devret onay modalı
-- `exports/03-settings/` — Kurul ve Ayarlar ekranı
-- `exports/04-history/` — Geçmiş Kayıtlar ekranı
-- `exports/05-usage/` — Kullanım ve Günlük ekranı
-- `tokens/` — Varsa tasarım token'ları / Tailwind yapılandırması
-- `assets/` — Varsa ikon, logo veya görsel dosyalar
+- [`DESIGN.md`](DESIGN.md) — Renk belirteçleri, tipografi ölçeği, boşluk kuralları ve ekran düzeni rehberi.
 
-> Not: Stitch tüm ekranları tek bir ZIP veya tek klasörde indiriyorsa doğrudan `exports/` içine de bırakabilirsiniz; klasörleri ben düzenleyip okuyabilirim.
+Çalışan React/Tailwind bileşenleri [`frontend/src/`](../../frontend/src/) altında yer alır. Ham prototip dışa aktarımları (`exports/`) depo temizliği kapsamında kaldırılmıştır ve gerektiğinde Git geçmişinden erişilebilir.
