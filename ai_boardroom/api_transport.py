@@ -31,10 +31,46 @@ class RemoteCallError(RuntimeError):
 
 
 def call_provider(provider, model, prompt, key, system_prompt=None, mode="free", max_output_tokens=None,
-                  reasoning_enabled=None, timeout_seconds=60, reasoning_effort=None, **unused):
+                  reasoning_enabled=None, timeout_seconds=60, reasoning_effort=None, base_url=None, **unused):
     """Pure SDK adapter. Credentials never enter logs/files or the return value."""
+    from .config import is_custom_provider, is_loopback_url, normalize_custom_provider_url
+
     client = None
+    http_client = None
     try:
+        if is_custom_provider(provider):
+            from openai import OpenAI
+            import httpx
+
+            clean_url = normalize_custom_provider_url(base_url or "")
+            http_client = httpx.Client(
+                follow_redirects=False,
+                trust_env=not is_loopback_url(clean_url),
+                timeout=float(timeout_seconds),
+            )
+            client = OpenAI(
+                api_key=(key or "").strip() or "local-no-key",
+                base_url=clean_url,
+                http_client=http_client,
+                timeout=float(timeout_seconds),
+                max_retries=0,
+            )
+            messages = ([{"role": "system", "content": system_prompt}] if system_prompt else [])
+            messages.append({"role": "user", "content": prompt})
+            options = {}
+            if max_output_tokens is not None:
+                options["max_tokens"] = max_output_tokens
+            response = client.chat.completions.create(model=model, messages=messages, **options)
+            usage = getattr(response, "usage", None)
+            return {
+                "text": response.choices[0].message.content,
+                "actual_model": getattr(response, "model", None),
+                "prompt_tokens": getattr(usage, "prompt_tokens", None),
+                "completion_tokens": getattr(usage, "completion_tokens", None),
+                "reasoning_tokens": getattr(getattr(usage, "completion_tokens_details", None), "reasoning_tokens", None),
+                "cost": None,
+                "finish_reason": getattr(response.choices[0], "finish_reason", None),
+            }
         if provider == "gemini":
             from google import genai
             client = genai.Client(api_key=key, http_options={"timeout": 60000})
@@ -87,6 +123,46 @@ def call_provider(provider, model, prompt, key, system_prompt=None, mode="free",
         close = getattr(client, "close", None)
         if close:
             close()
+        if http_client is not None:
+            try:
+                http_client.close()
+            except Exception:
+                pass
+
+
+def fetch_custom_provider_models(base_url: str, api_key: str = "", *, timeout_seconds: float = 12.0) -> list[dict]:
+    """Explicit user-triggered model discovery via OpenAI-compatible GET {base_url}/models."""
+    import httpx
+    from .config import is_loopback_url, normalize_custom_provider_url
+
+    clean_url = normalize_custom_provider_url(base_url)
+    headers = {}
+    if (api_key or "").strip():
+        headers["Authorization"] = f"Bearer {api_key.strip()}"
+    with httpx.Client(
+        follow_redirects=False,
+        trust_env=not is_loopback_url(clean_url),
+        timeout=float(timeout_seconds),
+    ) as http_client:
+        resp = http_client.get(f"{clean_url}/models", headers=headers)
+        if resp.is_redirect or resp.status_code in (301, 302, 303, 307, 308):
+            raise RuntimeError("Sağlayıcı yönlendirme döndürdü; güvenlik nedeniyle engellendi.")
+        resp.raise_for_status()
+        payload = resp.json()
+    raw_items = payload.get("data") if isinstance(payload, dict) else payload
+    if not isinstance(raw_items, list):
+        return []
+    models: list[dict] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        mid = item.get("id") if isinstance(item, dict) else (item if isinstance(item, str) else None)
+        if not isinstance(mid, str) or not mid.strip() or mid.strip() in seen:
+            continue
+        clean_id = mid.strip()[:160]
+        seen.add(clean_id)
+        name = item.get("name") if isinstance(item, dict) and isinstance(item.get("name"), str) else clean_id
+        models.append({"id": clean_id, "name": name.strip()[:160] or clean_id})
+    return models
 
 
 def _child_entry(connection, payload):
@@ -123,7 +199,7 @@ def _stop_child(process):
 
 def run_request(provider, model, prompt, key, system_prompt=None, mode="free", timeout_seconds=60,
                 cancel_event=None, skip_event=None, _target=None, max_output_tokens=None, reasoning_enabled=None,
-                reasoning_effort=None):
+                reasoning_effort=None, base_url=None):
     """Deadline includes startup/import/connect/read, even while a server sends keepalive bytes.
 
     A child is joined/killed before any response, timeout or cancellation reaches the caller.
@@ -140,6 +216,8 @@ def run_request(provider, model, prompt, key, system_prompt=None, mode="free", t
     receiver, sender = context.Pipe(duplex=False)
     payload = {"provider": provider, "model": model, "prompt": prompt, "key": key,
                "system_prompt": system_prompt, "mode": mode, "timeout_seconds": timeout_seconds}
+    if base_url is not None:
+        payload["base_url"] = base_url
     if max_output_tokens is not None:
         payload["max_output_tokens"] = max_output_tokens
     if reasoning_enabled is not None:

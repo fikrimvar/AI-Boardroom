@@ -9,7 +9,93 @@ import {
   ChevronDown,
   ChevronUp,
   Save,
+  Copy,
+  Check,
+  Server,
+  AlertTriangle,
+  Terminal,
 } from 'lucide-react';
+import { isCustomProvider } from '../api/client';
+
+const CLI_GUIDES = {
+  codex: {
+    label: 'Codex CLI',
+    installCmd: 'npm install -g @openai/codex',
+    loginCmd: 'codex login',
+    note: 'Kurulum ve oturum açma işlemini terminalde tamamladıktan sonra "CLI Kataloglarını Yenile" düğmesine basın.',
+  },
+  antigravity: {
+    label: 'Antigravity CLI',
+    installCmd: 'agy --version',
+    loginCmd: 'agy login',
+    note: 'Antigravity IDE / CLI (agy) kurulu ve PATH üzerinde olmalıdır. Oturum açtıktan sonra kataloğu yenileyin.',
+  },
+};
+
+function classifyCliState(info, agentKey) {
+  const label = CLI_GUIDES[agentKey]?.label || agentKey;
+  if (!info) {
+    return {
+      code: 'unscanned',
+      label,
+      badge: `${label}: Henüz taranmadı`,
+      detail: 'Yerel CLI durumunu kontrol etmek için "CLI Kataloglarını Yenile" düğmesine basın.',
+      tone: 'neutral',
+    };
+  }
+  if (!info.available) {
+    return {
+      code: 'not_found',
+      label,
+      badge: `${label}: CLI bulunamadı`,
+      detail: info.error || 'Komut sistem PATH yolunda bulunamadı.',
+      tone: 'warning',
+    };
+  }
+  if (!info.authenticated) {
+    return {
+      code: 'auth_required',
+      label,
+      badge: `${label}: Oturum açılması gerekiyor`,
+      detail: info.error || 'CLI kurulu ancak aktif kullanıcı oturumu bulunamadı.',
+      tone: 'warning',
+    };
+  }
+  if (!info.readonly_supported) {
+    return {
+      code: 'readonly_unverified',
+      label,
+      badge: `${label}: Salt okunur çalışma doğrulanamadı`,
+      detail: info.readonly_reason || info.error || 'Salt okunur sandbox bayrakları doğrulanamadı.',
+      tone: 'error',
+    };
+  }
+  return {
+    code: 'ready',
+    label,
+    badge: `${label}: Kullanıma hazır (${(info.options || []).length} seçenek · salt okunur doğrulandı)`,
+    detail: 'Salt okunur müzakere sınırları doğrulandı.',
+    tone: 'success',
+  };
+}
+
+function isLocalUrlClient(rawUrl) {
+  try {
+    const parsed = new URL((rawUrl || '').trim());
+    const host = (parsed.hostname || '').toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+function nextUniqueSlug(existing, baseSlug) {
+  const used = new Set(existing.map((c) => (c.id || '').trim().toLowerCase()));
+  if (!used.has(baseSlug)) return baseSlug;
+  let n = 2;
+  while (used.has(`${baseSlug}-${n}`)) n += 1;
+  return `${baseSlug}-${n}`;
+}
 
 function agentOptions(cliAgents, agent) {
   return cliAgents?.[agent]?.options || [];
@@ -43,6 +129,7 @@ export default function SettingsPage({
   onRefreshAgents,
   openRouterModels,
   onRefreshOpenRouterModels,
+  onScanCustomProviderModels,
   onSaveSettings,
   busy,
 }) {
@@ -55,6 +142,9 @@ export default function SettingsPage({
     code_policy: 'none',
     plan_detail: 'auto',
   });
+  const [customProviders, setCustomProviders] = useState([]);
+  const [openCliGuide, setOpenCliGuide] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState('');
   const [openApiSection, setOpenApiSection] = useState(true);
   const [newFreeOpenRouterKey, setNewFreeOpenRouterKey] = useState('');
   const [newPaidOpenRouterKey, setNewPaidOpenRouterKey] = useState('');
@@ -94,7 +184,88 @@ export default function SettingsPage({
     setDiscussionOptions(
       settings.discussion_options || { project_scale: 'individual', code_policy: 'none', plan_detail: 'auto' }
     );
+    setCustomProviders(
+      (settings.custom_providers || []).map((cp) => ({
+        id: cp.id || '',
+        name: cp.name || cp.id || '',
+        base_url: cp.base_url || '',
+        default_model: cp.default_model || '',
+        api_key: '',
+        clear_api_key: false,
+        has_key: Boolean(cp.has_key),
+        masked: cp.masked || '',
+        scanned_models: [],
+        scanning: false,
+        scan_error: '',
+      }))
+    );
   }, [settings]);
+
+  const copyCommand = async (cmd) => {
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCopiedCmd(cmd);
+      setTimeout(() => setCopiedCmd((prev) => (prev === cmd ? '' : prev)), 2000);
+    } catch {
+      /* ignore clipboard error */
+    }
+  };
+
+  const addCustomProviderPreset = (preset) => {
+    setCustomProviders((prev) => {
+      const slug = nextUniqueSlug(prev, preset.id);
+      return [
+        ...prev,
+        {
+          id: slug,
+          name: slug === preset.id ? preset.name : `${preset.name} (${slug})`,
+          base_url: preset.base_url,
+          default_model: preset.default_model || '',
+          api_key: '',
+          clear_api_key: false,
+          has_key: false,
+          masked: '',
+          scanned_models: [],
+          scanning: false,
+          scan_error: '',
+        },
+      ];
+    });
+  };
+
+  const updateCustomProvider = (index, patch) => {
+    setCustomProviders((prev) => prev.map((item, i) => (i === index ? { ...item, ...patch } : item)));
+  };
+
+  const removeCustomProvider = (index) => {
+    setCustomProviders((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const scanCustomProvider = async (index) => {
+    const item = customProviders[index];
+    if (!item || !onScanCustomProviderModels) return;
+    updateCustomProvider(index, { scanning: true, scan_error: '' });
+    try {
+      const res = await onScanCustomProviderModels({
+        provider_id: item.id,
+        base_url: item.base_url,
+        api_key: item.api_key,
+        clear_api_key: item.clear_api_key,
+      });
+      const models = res?.models || [];
+      updateCustomProvider(index, {
+        scanning: false,
+        scanned_models: models,
+        scan_error: models.length ? '' : 'Sunucudan hiç model dönmedi; model adını elle yazabilirsiniz.',
+        default_model: item.default_model || models[0]?.id || '',
+      });
+    } catch (err) {
+      updateCustomProvider(index, {
+        scanning: false,
+        scan_error: err?.message || 'Model listesi alınamadı.',
+      });
+    }
+  };
 
   const updatePersona = (index, patch) => {
     setPersonas((prev) => prev.map((item, i) => (i === index ? { ...item, ...patch } : item)));
@@ -163,12 +334,26 @@ export default function SettingsPage({
               provider: chair.provider || 'openrouter',
               model: chair.model.trim(),
             };
+      const normalizedCustomProviders = customProviders.map((cp) => {
+        const entry = {
+          id: (cp.id || '').trim().toLowerCase(),
+          name: (cp.name || '').trim() || (cp.id || '').trim(),
+          base_url: (cp.base_url || '').trim(),
+          default_model: (cp.default_model || '').trim(),
+          clear_api_key: Boolean(cp.clear_api_key),
+        };
+        if (cp.api_key && cp.api_key.trim()) {
+          entry.api_key = cp.api_key.trim();
+        }
+        return entry;
+      });
       const payload = {
         rounds: Number(rounds),
         personas: normalizedPersonas,
         chair: normalizedChair,
         routing,
         discussion_options: discussionOptions,
+        custom_providers: normalizedCustomProviders,
       };
       if (newFreeOpenRouterKey.trim()) {
         payload.api_keys_update = { openrouter: newFreeOpenRouterKey.trim() };
@@ -184,11 +369,29 @@ export default function SettingsPage({
     }
   };
 
-  const codexInfo = cliAgents?.codex;
-  const agyInfo = cliAgents?.antigravity;
+  const codexState = classifyCliState(cliAgents?.codex, 'codex');
+  const agyState = classifyCliState(cliAgents?.antigravity, 'antigravity');
+  const anyCliNeedsSetup = codexState.code !== 'ready' || agyState.code !== 'ready';
+  const validCustomProviders = customProviders.filter((cp) => (cp.id || '').trim().length > 0);
+  const customByProv = Object.fromEntries(
+    validCustomProviders.map((cp) => [`custom:${cp.id.trim().toLowerCase()}`, cp])
+  );
   const filteredCatalog = openRouterModels
     .filter((m) => !modelSearch.trim() || `${m.id} ${m.name}`.toLowerCase().includes(modelSearch.trim().toLowerCase()))
     .slice(0, 30);
+
+  const badgeClassForTone = (tone) => {
+    if (tone === 'success') return 'bg-success-container text-on-success-container';
+    if (tone === 'error') return 'bg-error-container text-on-error-container';
+    if (tone === 'warning') return 'bg-warning-container text-on-warning-container';
+    return 'bg-surface-container-low text-on-surface-variant';
+  };
+  const dotClassForTone = (tone) => {
+    if (tone === 'success') return 'bg-success';
+    if (tone === 'error') return 'bg-error';
+    if (tone === 'warning') return 'bg-warning';
+    return 'bg-outline';
+  };
 
   return (
     <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
@@ -208,54 +411,310 @@ export default function SettingsPage({
 
       <div className="flex-1 overflow-y-auto px-6 py-5">
         <div className="max-w-5xl mx-auto space-y-5">
-          {/* Top CLI Live Status Bar */}
+          {/* Top CLI 4-State Live Status & Setup Assistant */}
           <section className="rounded-lg bg-surface-container-lowest border border-outline-variant p-4 space-y-3">
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-2 flex-wrap">
-                <span
-                  className={`px-3 py-1 rounded-full text-label-md inline-flex items-center gap-1.5 ${
-                    codexInfo?.readonly_supported
-                      ? 'bg-success-container text-on-success-container'
-                      : 'bg-warning-container text-on-warning-container'
-                  }`}
-                >
-                  <span className={`w-1.5 h-1.5 rounded-full ${codexInfo?.readonly_supported ? 'bg-success' : 'bg-warning'}`} />
-                  {codexInfo
-                    ? codexInfo.readonly_supported
-                      ? `Codex CLI: Hazır (${(codexInfo.options || []).length} seçenek · salt okunur doğrulandı)`
-                      : `Codex CLI: ${codexInfo.error || codexInfo.readonly_reason || 'Hazır değil'}`
-                    : 'Codex CLI: Henüz taranmadı'}
-                </span>
-                <span
-                  className={`px-3 py-1 rounded-full text-label-md inline-flex items-center gap-1.5 ${
-                    agyInfo?.readonly_supported
-                      ? 'bg-success-container text-on-success-container'
-                      : 'bg-warning-container text-on-warning-container'
-                  }`}
-                >
-                  <span className={`w-1.5 h-1.5 rounded-full ${agyInfo?.readonly_supported ? 'bg-success' : 'bg-warning'}`} />
-                  {agyInfo
-                    ? agyInfo.readonly_supported
-                      ? `Antigravity CLI: Hazır (${(agyInfo.options || []).length} seçenek · plan + sandbox doğrulandı)`
-                      : `Antigravity CLI: ${agyInfo.error || agyInfo.readonly_reason || 'Hazır değil'}`
-                    : 'Antigravity CLI: Henüz taranmadı'}
-                </span>
+                {[codexState, agyState].map((st) => (
+                  <span
+                    key={st.label}
+                    className={`px-3 py-1 rounded-full text-label-md inline-flex items-center gap-1.5 ${badgeClassForTone(st.tone)}`}
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${dotClassForTone(st.tone)}`} />
+                    {st.badge}
+                  </span>
+                ))}
               </div>
-              <button
-                type="button"
-                onClick={onRefreshAgents}
-                disabled={refreshingAgents}
-                className="h-8 px-3 rounded border border-outline-variant bg-surface-container-lowest text-label-lg text-on-surface hover:bg-surface-container-low inline-flex items-center gap-1.5 disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${refreshingAgents ? 'animate-spin' : ''}`} />
-                <span>{refreshingAgents ? 'Taranıyor…' : 'CLI Kataloglarını Yenile'}</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setOpenCliGuide((v) => !v)}
+                  className="h-8 px-3 rounded border border-outline-variant bg-surface-container-lowest text-label-md text-on-surface hover:bg-surface-container-low inline-flex items-center gap-1.5"
+                >
+                  <Terminal className="w-3.5 h-3.5" />
+                  <span>{openCliGuide ? 'Kurulum Rehberini Gizle' : anyCliNeedsSetup ? 'CLI Kurulum Yardımcısı' : 'Kurulum Rehberi'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onRefreshAgents}
+                  disabled={refreshingAgents}
+                  className="h-8 px-3 rounded border border-outline-variant bg-surface-container-lowest text-label-lg text-on-surface hover:bg-surface-container-low inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshingAgents ? 'animate-spin' : ''}`} />
+                  <span>{refreshingAgents ? 'Taranıyor…' : 'CLI Kataloglarını Yenile'}</span>
+                </button>
+              </div>
             </div>
+
+            {openCliGuide && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                {(['codex', 'antigravity']).map((key) => {
+                  const st = key === 'codex' ? codexState : agyState;
+                  const guide = CLI_GUIDES[key];
+                  const suggestedCmd = st.code === 'auth_required' ? guide.loginCmd : guide.installCmd;
+                  const cmdTitle = st.code === 'auth_required' ? 'Oturum açma komutu' : 'Resmî kurulum / sürüm komutu';
+                  return (
+                    <div key={key} className="rounded-lg border border-outline-variant bg-surface/60 p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-title-sm text-on-surface">{guide.label}</span>
+                        <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${badgeClassForTone(st.tone)}`}>
+                          {st.code === 'ready'
+                            ? 'Kullanıma hazır'
+                            : st.code === 'not_found'
+                              ? 'CLI bulunamadı'
+                              : st.code === 'auth_required'
+                                ? 'Oturum gerekli'
+                                : st.code === 'readonly_unverified'
+                                  ? 'Salt okunur doğrulanamadı'
+                                  : 'Taranmadı'}
+                        </span>
+                      </div>
+                      <p className="text-body-sm text-on-surface-variant">{st.detail}</p>
+                      {st.code !== 'ready' && (
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] text-on-surface-variant">{cmdTitle}:</div>
+                          <div className="flex items-center gap-2 rounded bg-surface-container-lowest border border-outline-variant px-2.5 py-1.5">
+                            <code className="font-mono text-[12px] text-on-surface flex-1 truncate">{suggestedCmd}</code>
+                            <button
+                              type="button"
+                              onClick={() => copyCommand(suggestedCmd)}
+                              className="p-1 rounded hover:bg-surface-container-low text-on-surface-variant"
+                              title="Komutu kopyala"
+                            >
+                              {copiedCmd === suggestedCmd ? <Check className="w-3.5 h-3.5 text-success" /> : <Copy className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
+                          {st.code === 'not_found' && (
+                            <div className="text-[11px] text-on-surface-variant">
+                              Kurulum sonrası oturum açın: <code className="font-mono">{guide.loginCmd}</code>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      <p className="text-[11px] text-outline">{guide.note}</p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             <div className="rounded bg-primary-container/60 border border-primary-border px-3 py-2 text-label-md text-on-primary-container flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 shrink-0 text-primary" />
-              <span>Otomatik model/sağlayıcı geçişi kapalı. Kullanıcı onayı olmadan model değiştirilmez.</span>
+              <span>Otomatik model/sağlayıcı geçişi kapalı. Kullanıcı onayı olmadan model değiştirilmez; arka planda sessiz kurulum yapılmaz.</span>
             </div>
+          </section>
+
+          {/* Yerel ve Özel Sağlayıcılar (Ollama · LM Studio · OpenAI-Uyumlu) */}
+          <section className="rounded-lg bg-surface-container-lowest border border-outline-variant p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3 flex-wrap">
+              <div>
+                <h2 className="text-headline-md text-on-surface inline-flex items-center gap-2">
+                  <Server className="w-4 h-4 text-primary" />
+                  <span>Yerel ve Özel Sağlayıcılar (Ollama · LM Studio · OpenAI-Uyumlu)</span>
+                </h2>
+                <p className="text-body-sm text-on-surface-variant mt-0.5">
+                  Yerel bilgisayarınızdaki modelleri veya 3./4. OpenAI-uyumlu API uç noktalarını ekleyin; OpenRouter ve CLI ajanlarla aynı kurulda çalıştırın.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() =>
+                    addCustomProviderPreset({
+                      id: 'ollama',
+                      name: 'Ollama (Yerel)',
+                      base_url: 'http://127.0.0.1:11434/v1',
+                      default_model: '',
+                    })
+                  }
+                  className="h-8 px-3 rounded border border-outline-variant bg-surface-container-lowest text-label-md text-on-surface hover:bg-surface-container-low inline-flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Ollama (Yerel)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    addCustomProviderPreset({
+                      id: 'lmstudio',
+                      name: 'LM Studio (Yerel)',
+                      base_url: 'http://127.0.0.1:1234/v1',
+                      default_model: '',
+                    })
+                  }
+                  className="h-8 px-3 rounded border border-outline-variant bg-surface-container-lowest text-label-md text-on-surface hover:bg-surface-container-low inline-flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>LM Studio (Yerel)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    addCustomProviderPreset({
+                      id: 'custom',
+                      name: 'Özel OpenAI-Uyumlu',
+                      base_url: 'https://',
+                      default_model: '',
+                    })
+                  }
+                  className="h-8 px-3 rounded border border-outline-variant bg-surface-container-lowest text-label-md text-on-surface hover:bg-surface-container-low inline-flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Özel OpenAI-Uyumlu</span>
+                </button>
+              </div>
+            </div>
+
+            {customProviders.length === 0 ? (
+              <div className="rounded border border-dashed border-outline-variant bg-surface/40 px-4 py-3 text-body-sm text-on-surface-variant">
+                Henüz yerel veya özel sağlayıcı tanımlanmadı. Yukarıdaki şablonlardan biriyle Ollama, LM Studio, vLLM veya başka bir OpenAI-uyumlu servis ekleyebilirsiniz.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {customProviders.map((cp, idx) => {
+                  const local = isLocalUrlClient(cp.base_url);
+                  const insecureRemoteHttp = !local && (cp.base_url || '').trim().toLowerCase().startsWith('http://');
+                  const datalistId = `custom-models-${cp.id || idx}`;
+                  return (
+                    <div key={idx} className="rounded-lg border border-outline-variant bg-surface/50 p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-mono-md text-on-surface font-semibold">
+                            custom:{cp.id || 'yeni'}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                              local
+                                ? 'bg-success-container text-on-success-container'
+                                : 'bg-warning-container text-on-warning-container'
+                            }`}
+                          >
+                            {local ? 'Yerel (Loopback)' : 'Uzak Sunucu · Başlatırken Onay Gerekir'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => scanCustomProvider(idx)}
+                            disabled={cp.scanning || !(cp.base_url || '').trim()}
+                            className="h-8 px-3 rounded border border-outline-variant bg-surface-container-lowest text-label-md text-on-surface hover:bg-surface-container-low inline-flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${cp.scanning ? 'animate-spin' : ''}`} />
+                            <span>{cp.scanning ? 'Taranıyor…' : 'Modelleri Tara'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeCustomProvider(idx)}
+                            className="p-1.5 rounded text-error hover:bg-error-container"
+                            title="Sağlayıcıyı sil"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {insecureRemoteHttp && (
+                        <div className="rounded bg-warning-container border border-warning-border px-3 py-2 text-body-sm text-on-warning-container flex items-center gap-2">
+                          <AlertTriangle className="w-4 h-4 shrink-0 text-warning" />
+                          <span>Uzak sunucuda şifresiz HTTP bağlantısı kullanılıyor; API anahtarınız düz metin iletilebilir. Mümkünse HTTPS tercih edin.</span>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block text-label-md text-on-surface-variant mb-1">Kimlik (slug)</label>
+                          <input
+                            value={cp.id}
+                            onChange={(e) => updateCustomProvider(idx, { id: e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, '') })}
+                            placeholder="ollama"
+                            className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-label-md text-on-surface-variant mb-1">Görünen Ad</label>
+                          <input
+                            value={cp.name}
+                            onChange={(e) => updateCustomProvider(idx, { name: e.target.value })}
+                            placeholder="Ollama (Yerel)"
+                            className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-label-md text-on-surface-variant mb-1">Varsayılan Model</label>
+                          <input
+                            value={cp.default_model}
+                            onChange={(e) => updateCustomProvider(idx, { default_model: e.target.value })}
+                            list={datalistId}
+                            placeholder="qwen2.5:14b"
+                            className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
+                          />
+                          <datalist id={datalistId}>
+                            {(cp.scanned_models || []).map((m) => (
+                              <option key={m.id} value={m.id} />
+                            ))}
+                          </datalist>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-label-md text-on-surface-variant mb-1">OpenAI-Uyumlu Base URL</label>
+                          <input
+                            value={cp.base_url}
+                            onChange={(e) => updateCustomProvider(idx, { base_url: e.target.value })}
+                            placeholder="http://127.0.0.1:11434/v1"
+                            className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-label-md text-on-surface-variant mb-1">
+                            API Anahtarı (yerel sunucuda isteğe bağlı)
+                            {cp.has_key && !cp.clear_api_key && (
+                              <span className="ml-2 font-mono text-success">({cp.masked})</span>
+                            )}
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="password"
+                              value={cp.api_key}
+                              onChange={(e) => updateCustomProvider(idx, { api_key: e.target.value, clear_api_key: false })}
+                              placeholder={cp.has_key ? 'Değiştirmek için girin (boşsa korunur)' : 'İsteğe bağlı'}
+                              className="flex-1 h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
+                            />
+                            {cp.has_key && (
+                              <button
+                                type="button"
+                                onClick={() => updateCustomProvider(idx, { clear_api_key: !cp.clear_api_key, api_key: '' })}
+                                className={`h-9 px-2.5 rounded border text-label-md ${
+                                  cp.clear_api_key
+                                    ? 'border-error bg-error-container text-on-error-container'
+                                    : 'border-outline-variant bg-surface-container-lowest text-on-surface-variant'
+                                }`}
+                              >
+                                {cp.clear_api_key ? 'Silinecek' : 'Temizle'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {(cp.scanned_models?.length > 0 || cp.scan_error) && (
+                        <div className="text-[12px]">
+                          {cp.scan_error ? (
+                            <span className="text-error">{cp.scan_error}</span>
+                          ) : (
+                            <span className="text-success">
+                              {cp.scanned_models.length} model bulundu: {cp.scanned_models.slice(0, 5).map((m) => m.id).join(', ')}
+                              {cp.scanned_models.length > 5 ? ' …' : ''}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </section>
 
           {/* Tartışma Katılımcıları */}
@@ -275,10 +734,12 @@ export default function SettingsPage({
             <div className="space-y-3">
               {personas.map((p, idx) => {
                 const isCli = p.kind === 'cli_agent';
+                const isCustom = !isCli && isCustomProvider(p.provider);
+                const customEntry = isCustom ? customByProv[p.provider] : null;
                 const opts = isCli ? agentOptions(cliAgents, p.agent) : [];
                 const cliModels = isCli ? uniqueModels(opts, p.model) : [];
                 const cliEfforts = isCli ? uniqueEfforts(opts, p.model, p.reasoning_effort) : [];
-                const sourceValue = isCli ? p.agent : 'api';
+                const sourceValue = isCli ? p.agent : isCustom ? p.provider : 'api';
 
                 return (
                   <div key={idx} className="rounded-lg border border-outline-variant bg-surface/50 p-4 space-y-3">
@@ -342,7 +803,17 @@ export default function SettingsPage({
                           onChange={(e) => {
                             const val = e.target.value;
                             if (val === 'api') {
-                              updatePersona(idx, { kind: 'api', provider: p.provider || 'openrouter' });
+                              updatePersona(idx, {
+                                kind: 'api',
+                                provider: isCustomProvider(p.provider) ? 'openrouter' : (p.provider || 'openrouter'),
+                              });
+                            } else if (isCustomProvider(val)) {
+                              const target = customByProv[val];
+                              updatePersona(idx, {
+                                kind: 'api',
+                                provider: val,
+                                model: target?.default_model || (isCustomProvider(p.provider) ? p.model : ''),
+                              });
                             } else {
                               const firstOpt = agentOptions(cliAgents, val)[0];
                               updatePersona(idx, {
@@ -355,9 +826,18 @@ export default function SettingsPage({
                           }}
                           className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm"
                         >
-                          <option value="api">OpenRouter API</option>
+                          <option value="api">OpenRouter / Yerleşik API</option>
                           <option value="codex">Codex CLI</option>
                           <option value="antigravity">Antigravity CLI</option>
+                          {validCustomProviders.length > 0 && (
+                            <optgroup label="Yerel ve Özel Sağlayıcılar">
+                              {validCustomProviders.map((cp) => (
+                                <option key={cp.id} value={`custom:${cp.id}`}>
+                                  {cp.name || cp.id}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
                         </select>
                       </div>
 
@@ -377,16 +857,16 @@ export default function SettingsPage({
                           <input
                             value={p.model}
                             onChange={(e) => updatePersona(idx, { model: e.target.value })}
-                            list="openrouter-models-list"
+                            list={isCustom ? `custom-models-${p.provider.slice('custom:'.length)}` : 'openrouter-models-list'}
                             className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
-                            placeholder="sağlayıcı/model-kimliği"
+                            placeholder={isCustom ? 'ör. qwen2.5:14b' : 'sağlayıcı/model-kimliği'}
                           />
                         )}
                       </div>
 
                       <div>
                         <label className="block text-label-md text-on-surface-variant mb-1">
-                          {isCli ? 'Düşünme Seviyesi' : 'API Sağlayıcısı'}
+                          {isCli ? 'Düşünme Seviyesi' : isCustom ? 'Özel Sağlayıcı Durumu' : 'API Sağlayıcısı'}
                         </label>
                         {isCli ? (
                           cliEfforts.length > 0 ? (
@@ -406,6 +886,14 @@ export default function SettingsPage({
                               className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm"
                             />
                           )
+                        ) : isCustom ? (
+                          <div className="h-9 rounded border border-outline-variant bg-surface-container-low/60 px-3 flex items-center text-[12px] text-on-surface-variant truncate">
+                            {customEntry
+                              ? isLocalUrlClient(customEntry.base_url)
+                                ? `Yerel · ${customEntry.base_url}`
+                                : `Uzak · Onay Gerekli`
+                              : 'Sağlayıcı tanımsız'}
+                          </div>
                         ) : (
                           <select
                             value={p.provider || 'openrouter'}
@@ -435,19 +923,34 @@ export default function SettingsPage({
             </div>
             {(() => {
               const isCli = chair.kind === 'cli_agent';
+              const isCustom = !isCli && isCustomProvider(chair.provider);
+              const customEntry = isCustom ? customByProv[chair.provider] : null;
               const opts = isCli ? agentOptions(cliAgents, chair.agent) : [];
               const cliModels = isCli ? uniqueModels(opts, chair.model) : [];
               const cliEfforts = isCli ? uniqueEfforts(opts, chair.model, chair.reasoning_effort) : [];
+              const chairSourceVal = isCli ? chair.agent : isCustom ? chair.provider : 'api';
               return (
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-label-md text-on-surface-variant mb-1">Kaynak</label>
                     <select
-                      value={isCli ? chair.agent : 'api'}
+                      value={chairSourceVal}
                       onChange={(e) => {
                         const val = e.target.value;
                         if (val === 'api') {
-                          setChair((c) => ({ ...c, kind: 'api', provider: c.provider || 'openrouter' }));
+                          setChair((c) => ({
+                            ...c,
+                            kind: 'api',
+                            provider: isCustomProvider(c.provider) ? 'openrouter' : (c.provider || 'openrouter'),
+                          }));
+                        } else if (isCustomProvider(val)) {
+                          const target = customByProv[val];
+                          setChair((c) => ({
+                            ...c,
+                            kind: 'api',
+                            provider: val,
+                            model: target?.default_model || (isCustomProvider(c.provider) ? c.model : ''),
+                          }));
                         } else {
                           const firstOpt = agentOptions(cliAgents, val)[0];
                           setChair({
@@ -460,9 +963,18 @@ export default function SettingsPage({
                       }}
                       className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm"
                     >
-                      <option value="api">OpenRouter API</option>
+                      <option value="api">OpenRouter / Yerleşik API</option>
                       <option value="codex">Codex CLI</option>
                       <option value="antigravity">Antigravity CLI</option>
+                      {validCustomProviders.length > 0 && (
+                        <optgroup label="Yerel ve Özel Sağlayıcılar">
+                          {validCustomProviders.map((cp) => (
+                            <option key={cp.id} value={`custom:${cp.id}`}>
+                              {cp.name || cp.id}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
                     </select>
                   </div>
                   <div>
@@ -481,14 +993,15 @@ export default function SettingsPage({
                       <input
                         value={chair.model}
                         onChange={(e) => setChair((c) => ({ ...c, model: e.target.value }))}
-                        list="openrouter-models-list"
+                        list={isCustom ? `custom-models-${chair.provider.slice('custom:'.length)}` : 'openrouter-models-list'}
                         className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm font-mono"
+                        placeholder={isCustom ? 'ör. qwen2.5:14b' : 'sağlayıcı/model-kimliği'}
                       />
                     )}
                   </div>
                   <div>
                     <label className="block text-label-md text-on-surface-variant mb-1">
-                      {isCli ? 'Düşünme Seviyesi' : 'API Sağlayıcısı'}
+                      {isCli ? 'Düşünme Seviyesi' : isCustom ? 'Özel Sağlayıcı Durumu' : 'API Sağlayıcısı'}
                     </label>
                     {isCli ? (
                       cliEfforts.length > 0 ? (
@@ -508,6 +1021,14 @@ export default function SettingsPage({
                           className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-3 text-body-sm"
                         />
                       )
+                    ) : isCustom ? (
+                      <div className="h-9 rounded border border-outline-variant bg-surface-container-low/60 px-3 flex items-center text-[12px] text-on-surface-variant truncate">
+                        {customEntry
+                          ? isLocalUrlClient(customEntry.base_url)
+                            ? `Yerel · ${customEntry.base_url}`
+                            : `Uzak · Onay Gerekli`
+                          : 'Sağlayıcı tanımsız'}
+                      </div>
                     ) : (
                       <select
                         value={chair.provider || 'openrouter'}

@@ -16,7 +16,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from .. import account, config, model_catalog, session_service
+from .. import account, api_transport, config, model_catalog, session_service
 from ..agent_bridge import AgentBridge
 from ..agent_catalog import (
     SUPPORTED_CLI_AGENTS,
@@ -126,6 +126,25 @@ def _normalize_chair_for_ui(cfg: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _masked_custom_providers(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for entry in config.normalize_custom_providers(cfg.get("custom_providers")):
+        is_local = config.is_loopback_url(entry["base_url"])
+        out.append({
+            "id": entry["id"],
+            "provider": f"{config.CUSTOM_PROVIDER_PREFIX}{entry['id']}",
+            "name": entry["name"],
+            "base_url": entry["base_url"],
+            "default_model": entry["default_model"],
+            "has_key": bool(entry["api_key"]),
+            "masked": mask_api_key(entry["api_key"]),
+            "is_local": is_local,
+            "insecure_remote_http": (not is_local) and entry["base_url"].startswith("http://"),
+            "endpoint_digest": config.custom_provider_endpoint_digest(entry["base_url"]),
+        })
+    return out
+
+
 def _masked_settings_view(cfg: dict[str, Any]) -> dict[str, Any]:
     free_keys = cfg.get("api_keys") or {}
     paid_keys = cfg.get("paid_api_keys") or {}
@@ -138,6 +157,7 @@ def _masked_settings_view(cfg: dict[str, Any]) -> dict[str, Any]:
         "routing": deepcopy(cfg.get("routing") or config.DEFAULT_ROUTING),
         "discussion_options": normalize_plan_options(cfg.get("discussion_options")),
         "custom_models": deepcopy(cfg.get("custom_models") or []),
+        "custom_providers": _masked_custom_providers(cfg),
         "api_keys_status": {
             p: {"has_key": bool((free_keys.get(p) or "").strip()), "masked": mask_api_key(free_keys.get(p))}
             for p in PROVIDERS
@@ -188,6 +208,7 @@ class BoardroomWebApp:
         catalog_fetcher=model_catalog.fetch_catalog,
         catalog_saver=model_catalog.save_catalog,
         account_fetcher=account.fetch_account,
+        custom_models_fetcher=api_transport.fetch_custom_provider_models,
         handoff_launcher=launch_coding_handoff,
         directory_picker=None,
         static_dir: Path | None = None,
@@ -204,6 +225,7 @@ class BoardroomWebApp:
         self.catalog_fetcher = catalog_fetcher
         self.catalog_saver = catalog_saver
         self.account_fetcher = account_fetcher
+        self.custom_models_fetcher = custom_models_fetcher
         self.handoff_launcher = handoff_launcher
         self.directory_picker = directory_picker
         self.static_dir = static_dir if static_dir is not None else STATIC_DIR
@@ -403,7 +425,7 @@ class BoardroomWebApp:
             with self._agents_lock:
                 cached_agents = deepcopy(self._agents_cache)
             return {
-                "version": "2.3.0-dev",
+                "version": "2.4.0",
                 "status": self._enriched_status(),
                 "settings": _masked_settings_view(cfg),
                 "preferences": _load_web_prefs(self.prefs_file),
@@ -508,6 +530,7 @@ class BoardroomWebApp:
                 chair = _normalize_chair_for_ui(cfg)
             allow_paid = _strict_bool(body.get("allow_paid"), "allow_paid", default=False)
             allow_fallback = _strict_bool(body.get("allow_fallback"), "allow_fallback", default=False)
+            allow_custom_remote = _strict_bool(body.get("allow_custom_remote"), "allow_custom_remote", default=False)
             self._validate_cli_roles(participants, chair)
             with self.session._command_lock:
                 # Reload latest saved settings before starting when idle.
@@ -523,6 +546,7 @@ class BoardroomWebApp:
                     allow_paid=allow_paid,
                     discussion_options=body.get("discussion_options"),
                     allow_fallback=allow_fallback,
+                    allow_custom_remote=allow_custom_remote,
                 )
             self.console.record("info", "session", f"Yeni müzakere oturumu başlatıldı ({res.get('rounds')} tur, {len(participants)} katılımcı).")
             return {"result": _sanitize(res, self.session), "status": self._enriched_status()}
@@ -534,6 +558,7 @@ class BoardroomWebApp:
                 raise _http_error(400, "invalid_params", "Devam edilecek oturum kimliği zorunludur.")
             allow_paid = _strict_bool(body.get("allow_paid"), "allow_paid", default=False)
             allow_fallback = _strict_bool(body.get("allow_fallback"), "allow_fallback", default=False)
+            allow_custom_remote = _strict_bool(body.get("allow_custom_remote"), "allow_custom_remote", default=False)
             entry = next((s for s in session_service.list_sessions(self.sessions_dir) if s["name"] == source), None)
             if entry is not None:
                 st = entry["state"]
@@ -547,6 +572,7 @@ class BoardroomWebApp:
                     allow_paid=allow_paid,
                     allow_fallback=allow_fallback,
                     allow_cli_agents=True,
+                    allow_custom_remote=allow_custom_remote,
                 )
             return {"result": _sanitize(res, self.session), "status": self._enriched_status()}
 
@@ -662,6 +688,7 @@ class BoardroomWebApp:
 
             if action == "revise":
                 allow_paid = _strict_bool(body.get("allow_paid"), "allow_paid", default=False)
+                allow_custom_remote = _strict_bool(body.get("allow_custom_remote"), "allow_custom_remote", default=False)
                 with self.session._command_lock:
                     if not self.session._busy():
                         self.session.settings = None
@@ -671,6 +698,7 @@ class BoardroomWebApp:
                         session_id=session_id,
                         revision_note=body.get("revision_note", ""),
                         allow_paid=allow_paid,
+                        allow_custom_remote=allow_custom_remote,
                     )
                 return {"result": _sanitize(res, self.session), "status": self._enriched_status()}
 
@@ -851,6 +879,50 @@ class BoardroomWebApp:
             if "custom_models" in body and isinstance(body["custom_models"], list):
                 current["custom_models"] = deepcopy(body["custom_models"])
 
+            if "custom_providers" in body:
+                raw_providers = body["custom_providers"]
+                if not isinstance(raw_providers, list):
+                    raise _http_error(400, "invalid_params", "custom_providers bir liste olmalıdır.")
+                existing_by_id = {
+                    entry["id"]: entry
+                    for entry in config.normalize_custom_providers(current.get("custom_providers"))
+                }
+                merged_entries = []
+                for item in raw_providers:
+                    if not isinstance(item, dict):
+                        raise _http_error(400, "invalid_params", "Her özel sağlayıcı kaydı bir nesne olmalıdır.")
+                    pid = str(item.get("id") or "").strip().lower()
+                    if pid.startswith(config.CUSTOM_PROVIDER_PREFIX):
+                        pid = pid[len(config.CUSTOM_PROVIDER_PREFIX):]
+                    clear_key = bool(item.get("clear_api_key"))
+                    incoming_key = str(item.get("api_key") or "").strip()
+                    existing_entry = existing_by_id.get(pid)
+                    try:
+                        incoming_url = config.normalize_custom_provider_url(str(item.get("base_url") or ""))
+                    except ValueError as exc:
+                        raise _http_error(400, "invalid_params", str(exc)) from None
+                    same_endpoint = bool(existing_entry and existing_entry.get("base_url") == incoming_url)
+                    if clear_key:
+                        effective_key = ""
+                    elif incoming_key:
+                        effective_key = incoming_key
+                    elif same_endpoint:
+                        effective_key = existing_entry.get("api_key", "")
+                    else:
+                        # base_url değiştiyse eski sunucunun API anahtarı yeni sunucuya taşınmaz.
+                        effective_key = ""
+                    merged_entries.append({
+                        "id": pid,
+                        "name": item.get("name", pid),
+                        "base_url": incoming_url,
+                        "api_key": effective_key,
+                        "default_model": item.get("default_model", ""),
+                    })
+                try:
+                    current["custom_providers"] = config.normalize_custom_providers(merged_entries, strict=True)
+                except ValueError as exc:
+                    raise _http_error(400, "invalid_params", str(exc)) from None
+
             # API keys: never blank an existing key unless explicitly listed in clear_api_keys.
             for field_in, clear_in, cfg_key in (
                 ("api_keys_update", "clear_api_keys", "api_keys"),
@@ -877,6 +949,47 @@ class BoardroomWebApp:
                 if not self.session._busy():
                     self.session.settings = None
             return _masked_settings_view(self.config_loader())
+
+        @app.post("/api/custom-providers/models")
+        def api_custom_provider_models(body: dict[str, Any]):
+            if not isinstance(body, dict):
+                raise _http_error(400, "invalid_params", "İstek gövdesi nesne olmalıdır.")
+            cfg = self.config_loader()
+            stored_map = config.custom_providers_map(cfg)
+            provider_id = str(body.get("provider_id") or "").strip().lower()
+            stored = None
+            if provider_id:
+                key_name = provider_id if provider_id.startswith(config.CUSTOM_PROVIDER_PREFIX) else f"{config.CUSTOM_PROVIDER_PREFIX}{provider_id}"
+                stored = stored_map.get(key_name)
+            raw_url = str(body.get("base_url") or (stored.get("base_url") if stored else "") or "").strip()
+            try:
+                clean_url = config.normalize_custom_provider_url(raw_url)
+            except ValueError as exc:
+                raise _http_error(400, "invalid_params", str(exc)) from None
+            clear_key = bool(body.get("clear_api_key"))
+            incoming_key = str(body.get("api_key") or "").strip()
+            same_stored_url = bool(stored and stored.get("base_url") == clean_url)
+            if clear_key:
+                effective_key = ""
+            elif incoming_key:
+                effective_key = incoming_key
+            elif same_stored_url:
+                effective_key = stored.get("api_key", "")
+            else:
+                # Kayıtlı anahtar yalnızca aynı doğrulanmış base_url için yeniden kullanılır.
+                effective_key = ""
+            try:
+                models = self.custom_models_fetcher(clean_url, api_key=effective_key)
+            except ValueError as exc:
+                raise _http_error(400, "invalid_params", str(exc)) from None
+            except Exception as exc:
+                safe_msg = sanitize_state_for_export(str(exc), secrets=(effective_key,) if effective_key else ())
+                raise _http_error(502, "custom_models_fetch_failed", safe_msg or "Model listesi alınamadı.") from None
+            return {
+                "base_url": clean_url,
+                "is_local": config.is_loopback_url(clean_url),
+                "models": models,
+            }
 
         @app.get("/api/agents")
         def api_agents(refresh: bool = False, agent: str | None = None):

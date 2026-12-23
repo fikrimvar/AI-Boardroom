@@ -20,7 +20,8 @@ from .session_log import (PLAN_BODY_HEADING, PLAN_REVIEW_HEADING, PLAN_SECTION_T
                           sanitize_state_for_export, local_agent_secrets, SessionLock)
 from . import routing
 from .config import (OPENROUTER_MODELS, PAID_PLAN_CRITIC, PAID_PLAN_MODELS, PAID_PLAN_SONNET,
-                     PLAN_ASTRA, PLAN_FABLE, PLAN_HAIKU, PLAN_MUSE_EMBER, PLAN_NEON, PLAN_OPUS, PLAN_SOL)
+                     PLAN_ASTRA, PLAN_FABLE, PLAN_HAIKU, PLAN_MUSE_EMBER, PLAN_NEON, PLAN_OPUS, PLAN_SOL,
+                     custom_provider_endpoint_digest, is_custom_provider, is_loopback_url)
 from .negotiation import (DECISION_IDS_RE, META_BLOCK_MARKER, META_KEYS, META_LINE_RE,
                           META_REFERENCE_PREFIX, META_SEPARATOR_RE, META_VALUE_PARTS, QUESTION_IDS_RE,
                           answer_records, build_evidence_report, context_excerpt, decision_assessments,
@@ -182,7 +183,8 @@ class DiscussionEngine:
     def __init__(self, project, personas, rounds, api_keys, pending_user_msgs=None,
                  summary_provider=None, summary_model=None, session_path=None,
                  routing_config=None, catalog_loader=None, pacer=None, request_runner=None, quota_loader=None,
-                 discussion_options=None, require_plan_approval=False, callbacks=None, *, external_chair=None, chair=None):
+                 discussion_options=None, require_plan_approval=False, callbacks=None, *, external_chair=None, chair=None,
+                 custom_providers=None):
         if chair is not None:
             if is_managed_agent(chair):
                 external_chair = chair
@@ -207,6 +209,7 @@ class DiscussionEngine:
         self.plan_approved = False
         self.plan_format_note = ""
         self.api_keys = dict(api_keys)
+        self.custom_providers = deepcopy(custom_providers or {})
         self.pending_user_msgs = pending_user_msgs if pending_user_msgs is not None else queue.Queue()
         self.callbacks = callbacks or DiscussionCallbacks()
         self.chair = managed_chair or {"provider": summary_provider, "model": summary_model}
@@ -289,7 +292,7 @@ class DiscussionEngine:
         self.callback_errors = []
         self._last_call_details = {}
         self._catalog_loader = catalog_loader
-        self.route_policy = RoutePolicy(routing_config, self._catalog_loader)
+        self.route_policy = RoutePolicy(routing_config, self._catalog_loader, custom_providers=self.custom_providers)
         self.routing_config = self.route_policy.config
         self.pacer = pacer or routing.PACER
         self.routing_events = []
@@ -314,7 +317,41 @@ class DiscussionEngine:
         self._decision_counter = 0
 
     def export_secrets(self):
-        return (*self.api_keys.values(), *local_agent_secrets(self.session_path))
+        custom_secrets = []
+        for info in self.custom_providers.values():
+            if not isinstance(info, dict):
+                continue
+            if info.get("api_key"):
+                custom_secrets.append(info["api_key"])
+            if info.get("base_url"):
+                custom_secrets.append(info["base_url"])
+        return (*self.api_keys.values(), *custom_secrets, *local_agent_secrets(self.session_path))
+
+    def _custom_provider_digests(self):
+        used = {
+            p.get("provider") for p in self.personas
+            if not is_managed_agent(p) and is_custom_provider(p.get("provider"))
+        }
+        if self.external_chair is None and is_custom_provider(self.summary_provider):
+            used.add(self.summary_provider)
+        for entry in self.role_models.values():
+            if is_custom_provider(entry.get("provider")):
+                used.add(entry["provider"])
+        digests = {}
+        for prov in sorted(used):
+            info = self.custom_providers.get(prov)
+            if isinstance(info, dict) and info.get("base_url"):
+                try:
+                    digests[prov] = custom_provider_endpoint_digest(info["base_url"])
+                except ValueError:
+                    pass
+        return digests
+
+    def _provider_label(self, prov):
+        info = self.custom_providers.get(prov)
+        if isinstance(info, dict) and info.get("name"):
+            return info["name"]
+        return PROVIDER_LABELS.get(prov, prov)
 
     def snapshot(self):
         with self._lock:
@@ -361,6 +398,7 @@ class DiscussionEngine:
                 "routing_events": self.routing_events,
                 "catalog_checked_at": self.route_policy.catalog_checked_at,
                 "role_models": self.role_models, "free_quota": self.free_quota,
+                "custom_provider_digests": self._custom_provider_digests(),
             }, secrets=self.export_secrets())
 
     def export_snapshot(self):
@@ -397,7 +435,7 @@ class DiscussionEngine:
             if catalog_loader is not None:
                 self._catalog_loader = catalog_loader
             self.api_keys = dict(api_keys)
-            self.route_policy = RoutePolicy(deepcopy(routing_config), self._catalog_loader)
+            self.route_policy = RoutePolicy(deepcopy(routing_config), self._catalog_loader, custom_providers=self.custom_providers)
             self.routing_config = self.route_policy.config
             if output_limit is not None:
                 self.set_output_limit(output_limit)
@@ -926,7 +964,7 @@ class DiscussionEngine:
         clean_text, meta = self._parse_meta_block(raw_resp)
         speaker = persona["name"]
         provider = persona["provider"]
-        requested_model = persona.get("model") or DEFAULT_MODELS[provider]
+        requested_model = persona.get("model") or DEFAULT_MODELS.get(provider, "")
         recorded = False
         try:
             with self._lock:
@@ -1551,6 +1589,14 @@ class DiscussionEngine:
         limit = self._output_token_limit(prov, model)
         timeout = self._response_timeout(limit, extra_seconds=self._timeout_bonus_seconds)
         options = {}
+        resolved_model = model or DEFAULT_MODELS.get(prov, "")
+        if is_custom_provider(prov):
+            info = self.custom_providers.get(prov)
+            if not isinstance(info, dict) or not info.get("base_url"):
+                raise PolicyError(f"Özel sağlayıcı bulunamadı: {prov}")
+            if not resolved_model:
+                resolved_model = str(info.get("default_model") or "").strip()
+            options["base_url"] = info["base_url"]
         if limit is not None:
             options["max_output_tokens"] = limit
             if model == PAID_PLAN_CRITIC:
@@ -1560,7 +1606,7 @@ class DiscussionEngine:
             elif prov == "openrouter" and model in HIGH_REASONING_PLAN_MODELS and self._request_context.get("purpose") == "summary":
                 options["reasoning_effort"] = "medium"
         try:
-            result = self._request_runner(provider=prov, model=model or DEFAULT_MODELS[prov], prompt=prompt, key=key,
+            result = self._request_runner(provider=prov, model=resolved_model, prompt=prompt, key=key,
                 system_prompt=system_prompt, mode=self.routing_config["mode"], timeout_seconds=timeout,
                 cancel_event=self._stop_event, skip_event=self._skip_event, **options)
         except api_transport.RequestCancelled:
@@ -1570,7 +1616,7 @@ class DiscussionEngine:
             if self._skip_event.is_set():
                 raise api_transport.ModelSkipped("Kullanıcı diğer modeli seçti")
             self._network_active = False
-            self._save_call_usage(prov, model or DEFAULT_MODELS[prov], result.get("actual_model"),
+            self._save_call_usage(prov, resolved_model, result.get("actual_model"),
                                   result.get("prompt_tokens"), result.get("completion_tokens"),
                                   result.get("cost"), result.get("finish_reason"), result.get("reasoning_tokens"),
                                   output_token_limit=limit)
@@ -1610,7 +1656,11 @@ class DiscussionEngine:
 
     def _call_provider_with_retry(self, prov, model, prompt, key, system_prompt=None, allow_retry=True):
         cfg = self.routing_config
-        interval = max(4, float(cfg["free_interval_seconds"])) if cfg["mode"] == "free" else max(0, float(cfg["paid_interval_seconds"]))
+        custom_info = self.custom_providers.get(prov) if is_custom_provider(prov) else None
+        if custom_info and is_loopback_url(custom_info.get("base_url", "")):
+            interval = 0.0
+        else:
+            interval = max(4, float(cfg["free_interval_seconds"])) if cfg["mode"] == "free" else max(0, float(cfg["paid_interval_seconds"]))
         pace_key = self.pacer.key(prov, key)
         paid_plan_recovery = bool(allow_retry and cfg.get("paid_plan_only") and cfg.get("paid_plan_auto_retry", True))
         retries = 1 if paid_plan_recovery else max(0, min(MAX_RETRIES, int(cfg["max_retries"])))
@@ -1627,7 +1677,7 @@ class DiscussionEngine:
                 raise DailyQuotaExhausted("Sağlayıcının ortak günlük kotası dolu; aynı hesapta model değişimi kotayı yenilemez.")
             self.pacer.acquire(pace_key, interval, lambda delay: self._routing_wait(delay, "Çağrı aralığı / ortak kota beklemesi"))
             self._check_stop()
-            self._emit("on_status", f"{PROVIDER_LABELS.get(prov, prov)} / {model}: yanıt bekleniyor...")
+            self._emit("on_status", f"{self._provider_label(prov)} / {model}: yanıt bekleniyor...")
             with self._lock:
                 self._skip_event.clear()
                 self._request_sequence += 1
@@ -1733,7 +1783,7 @@ class DiscussionEngine:
             requested["role_name"] = role_name
         self._request_context = requested
         self._active_route = {}
-        if self.routing_config["mode"] == "free" and not self._quota_checked:
+        if provider == "openrouter" and self.routing_config["mode"] == "free" and not self._quota_checked:
             self._quota_checked = True
             try:
                 self.free_quota = self._quota_loader(self.api_keys.get("openrouter", ""))
@@ -1745,6 +1795,14 @@ class DiscussionEngine:
                 self.checkpoint()
                 if q.get("remaining") == 0:
                     self.pacer.block_daily(self.pacer.key("openrouter", self.api_keys.get("openrouter", "")))
+                    has_other_providers = any(
+                        is_managed_agent(p) or is_custom_provider(p.get("provider"))
+                        for p in self.personas
+                    )
+                    if role_name is not None and has_other_providers:
+                        raise RoleResponseUnavailable(
+                            "OpenRouter günlük ücretsiz kota dolu; yerel/CLI katılımcılar etkilenmeden devam ediyor."
+                        )
                     raise DailyQuotaExhausted("OpenRouter günlük ücretsiz kota dolu; kalan 0. Yeni model isteği gönderilmedi. Kota yenilenince yeni oturum başlatabilirsiniz.")
         try:
             candidates = self.route_policy.candidates(provider, model, self.api_keys)
@@ -1782,7 +1840,8 @@ class DiscussionEngine:
             self._active_route = {"provider": prov, "model": mid,
                                   "candidate_index": index + 1, "candidate_count": len(candidates)}
             self._check_stop()
-            if prov in blocked_providers or self.pacer.daily_blocked(self.pacer.key(prov, self.api_keys[prov])):
+            prov_key = self.api_keys.get(prov, "")
+            if prov in blocked_providers or self.pacer.daily_blocked(self.pacer.key(prov, prov_key)):
                 self._route_event("skipped", provider=prov, model=mid, reason="provider_blocked")
                 continue
             cooldown = self._model_cooldowns.get((prov, mid), 0) - time.monotonic()
@@ -1798,12 +1857,12 @@ class DiscussionEngine:
             try:
                 candidate_error_start = len(self.api_errors)
                 if handoff:
-                    text = self._call_provider_with_retry(prov, mid, prompt, self.api_keys[prov],
+                    text = self._call_provider_with_retry(prov, mid, prompt, prov_key,
                                                           system_prompt=system_prompt, allow_retry=False)
                 elif system_prompt is None:
-                    text = self._call_provider_with_retry(prov, mid, prompt, self.api_keys[prov])
+                    text = self._call_provider_with_retry(prov, mid, prompt, prov_key)
                 else:
-                    text = self._call_provider_with_retry(prov, mid, prompt, self.api_keys[prov], system_prompt=system_prompt)
+                    text = self._call_provider_with_retry(prov, mid, prompt, prov_key, system_prompt=system_prompt)
                 actual = self._actual_model(prov, mid)
                 if handoff and (prov, actual) == (pinned["provider"], pinned["actual_model"]):
                     raise RoleResponseUnavailable("Devir isteğini önceki model yanıtladı. Devir uygulanmadı.")
@@ -1853,7 +1912,7 @@ class DiscussionEngine:
             if skipped_events:
                 latest = skipped_events[-1]
                 last = {"model": latest.get("model", model), "reason": latest.get("reason")}
-                if last["reason"] == "provider_blocked" and self.pacer.daily_blocked(self.pacer.key(provider, self.api_keys[provider])):
+                if last["reason"] == "provider_blocked" and self.pacer.daily_blocked(self.pacer.key(provider, self.api_keys.get(provider, ""))):
                     last["reason"] = "daily_quota"
         reasons.update(model_cooldown="önceki hata sonrası model geçici beklemede", provider_blocked="sağlayıcı erişimi kapalı",
                        session_model_failed="model bu oturumda daha önce başarısız oldu veya kullanıcı tarafından atlandı")
@@ -1871,6 +1930,9 @@ class DiscussionEngine:
         if pinned:
             detail += f" {role_name} rolü {pinned['actual_model']} modeline sabit; başka modele geçilmedi."
             if last.get("reason") in ROLE_ROUTE_FAILURES | {"model_cooldown"}:
+                raise RoleResponseUnavailable(detail, last.get("response_detail"))
+        if role_name and provider == "openrouter" and last.get("reason") == "daily_quota":
+            if any(is_managed_agent(p) or is_custom_provider(p.get("provider")) for p in self.personas):
                 raise RoleResponseUnavailable(detail, last.get("response_detail"))
         if role_name and self.routing_config.get("paid_plan_only") and (
                 last.get("reason") == "output_limit" or last.get("response_detail") == "meta_only"):

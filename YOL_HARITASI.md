@@ -1,10 +1,10 @@
-# AI-Boardroom — Yol Haritası (`v2.3.0` → `v2.4.0` → `v3.0+`)
+# AI-Boardroom — Yol Haritası (`v2.4.0` → `v2.5.0` → `v3.0+`)
 
-Bu belge, `v2.3.0` sürümüne kadar tamamlanan kilometre taşlarını ve bundan sonraki öncelikli geliştirme hedeflerini özetler. Mevcut sistemin mimarisi için [MIMARI.md](MIMARI.md), kurulum adımları için [README.md](README.md) ve [MCP_KURULUM.md](MCP_KURULUM.md) dosyalarına bakın.
+Bu belge, `v2.4.0` sürümüne kadar tamamlanan kilometre taşlarını ve bundan sonraki öncelikli geliştirme hedeflerini özetler. Mevcut sistemin mimarisi için [MIMARI.md](MIMARI.md), kurulum adımları için [README.md](README.md) ve [MCP_KURULUM.md](MCP_KURULUM.md) dosyalarına bakın.
 
 ---
 
-## Tamamlanan Sürümler (`v2.0` → `v2.3.0`)
+## Tamamlanan Sürümler (`v2.0` → `v2.4.0`)
 
 | Sürüm | Tamamlanan Ana Başlıklar |
 | --- | --- |
@@ -12,27 +12,25 @@ Bu belge, `v2.3.0` sürümüne kadar tamamlanan kilometre taşlarını ve bundan
 | **`v2.1.0`** | Etkileşimli terminal (`cli.py`), otomasyon için `--jsonl` protokolü, harici katılımcı ve harici Başkan desteği (`CliSession`). |
 | **`v2.2.0`** | Resmî **MCP `stdio` sunucusu** (`mcp_server.py`: 17 araç, 3 kaynak, 2 istem), **`AgentBridge`** ile fail-closed salt okunur **Codex CLI** ve **Antigravity CLI** entegrasyonu, canlı model ve `reasoning_effort` keşfi, hibrit kurul ve açık onaylı kodlama ajanı devri (`coding_handoff.py`). |
 | **`v2.3.0`** | **FastAPI + SSE + React/Tailwind + pywebview** modern masaüstü arayüzü (varsayılan başlatıcı; `--qt` PyQt6 yedeği), sessiz başlatma (`pythonw.exe` + `CREATE_NO_WINDOW`), yerel masaüstü ikonu, kalıcı **Açık / Koyu / Sistem** teması, taşınabilir/boyutlandırılabilir pencereler, maskeli salt okunur **Süreç Konsolu** (`process_console.py`) ve düşünme seviyesine duyarlı CLI zaman aşımı + canlı akış uzatması. |
+| **`v2.4.0`** | Tek adımda sıfırdan kurulum betikleri (`Kurulum.bat`, `tools/install.ps1`, `install.sh`), **Yerel ve Özel OpenAI-Uyumlu Sağlayıcılar** (`custom:<id>` — Ollama, LM Studio, vLLM, uzak OpenAI-uyumlu uç noktalar, yönlendirmesiz HTTP, `/v1/models` tarama, uzak çağrı açık onayı, `SHA-256` uç nokta özeti) ve **4 Durumlu CLI Kurulum Yardımcısı** (kopyalanabilir resmî kurulum/oturum komutları; sıfır sessiz kurulum). |
 
 ---
 
-## Kısa Vade (`v2.4.0` — Sağlayıcı, Yerel LLM ve Çoklu Ajan Genişletmesi)
+## Kısa Vade (`v2.5.0` — Anahtar Kasası, Ek CLI Ajanları ve Çoklu Hesap)
 
-`v2.4.0` odağı, OpenRouter dışındaki sağlayıcıları ve güçlü bilgisayarlardaki yerel modelleri aynı hibrit kurula ilk sınıf vatandaş olarak eklemek ve gizli anahtar güvenliğini güçlendirmektir:
+`v2.5.0` odağı gizli anahtar güvenliğini işletim sistemi düzeyine taşımak ve ek abonelik CLI adaptörlerini canlı doğrulamayla eklemektir:
 
 1. **İşletim sistemi anahtar kasası (`OS Keychain`) ve güvenli geçiş**
    - Yerel `config.json` içindeki API anahtarlarını işletim sistemi kasasına (Windows Credential Manager / macOS Keychain / Linux Secret Service) taşımak; mevcut profiller için sorunsuz geçiş adımı eklemek.
-2. **Yerel LLM desteği (`Ollama`, `LM Studio`, `vLLM` ve özel OpenAI-uyumlu `base_url`)**
-   - Güçlü bilgisayarı olan kullanıcıların yerel açık ağırlıklı modelleri (`http://localhost:11434/v1`, `http://localhost:1234/v1` vb.) **sıfır API maliyeti ve tam çevrimdışı** olarak aynı kurulda çalıştırabilmesi.
-   - Canlı yerel model listesi keşfi (`/v1/models`) ve yerel sunucu sağlık/süre kontrolü.
-3. **Doğrudan API sağlayıcılarının modern Web arayüzünde açılması (`OpenAI`, `Anthropic`, `Gemini`, `Groq`)**
-   - Çekirdek [api_transport.py](ai_boardroom/api_transport.py) içinde zaten bulunan doğrudan sağlayıcı adaptörlerini `Kurul ve Ayarlar` ekranına anahtar yönetimi ve model seçimiyle entegre etmek; OpenRouter kullanmak istemeyen kullanıcılar için tam alternatif sunmak.
-4. **3. ve 4. CLI ajan adaptörleri (`Claude Code`, `Gemini CLI`)**
-   - Mevcut `AgentBridge` + `agent_catalog` + `agent_transport` adaptör sözleşmesini genişleterek yeni abonelik tabanlı CLI ajanlarını **fail-closed salt okunur doğrulama** ve izole oturum kimliğiyle desteklemek.
-5. **Çoklu CLI hesabı ve profil seçimi**
-   - Aynı platformda birden fazla hesabı olan kullanıcılar için profil/ortam ayrımı (ör. iş/kişisel CLI profili veya hesap etiketi) ve katılımcı bazında hesap seçimi.
-6. **Uzun süren CLI çağrılarında kullanıcı onaylı hızlandırma rehberi**
+2. **3. ve 4. CLI ajan adaptörleri (`Claude Code`, `Gemini CLI`)**
+   - Mevcut `AgentBridge` + `agent_catalog` + `agent_transport` adaptör sözleşmesini genişleterek yeni abonelik tabanlı CLI ajanlarını **fail-closed salt okunur doğrulama** ve canlı ortam testleriyle desteklemek.
+3. **Çoklu CLI hesabı ve profil seçimi**
+   - Aynı platformda birden fazla hesabı olan kullanıcılar için profil/ortam ayrımı (`CODEX_HOME`, `AGY_ACCOUNT` vb.) ve katılımcı bazında hesap seçimi.
+4. **Doğrudan yerleşik API anahtar ekranı (`OpenAI`, `Anthropic`, `Gemini`, `Groq`)**
+   - OpenAI-uyumlu uç noktalar `v2.4.0` ile `custom:<id>` üzerinden zaten çalışıyor; yerleşik Anthropic/Gemini doğrudan anahtarları için ayrı yönetim kartları eklemek.
+5. **Uzun süren CLI çağrılarında kullanıcı onaylı hızlandırma rehberi**
    - Sessiz/otomatik geçiş yapmadan, zaman aşımına düşen veya uzun süren bir CLI çağrısında kullanıcıya tek tıkla *"Aynı modelle süreyi uzat"*, *"Düşünme seviyesini düşür (ör. high → medium)"* veya *"Başka bir modele devret"* seçeneklerini sunmak.
-7. **Küçük dayanıklılık ve yapılandırma cilaları**
+6. **Küçük dayanıklılık ve yapılandırma cilaları**
    - Elle bozulmuş `config.json` alanları için katı şema doğrulaması ve güvenli varsayılan dönüşü.
    - `Kullanım ve Günlük` bakiye sorgusu için isteğe bağlı sıklık kontrolü ve sağlayıcı bazlı maliyet/kota özetleri.
 

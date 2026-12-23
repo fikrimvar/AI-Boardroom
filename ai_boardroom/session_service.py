@@ -9,7 +9,14 @@ import shutil
 import stat
 import re
 
-from .config import PAID_PLAN_MODELS, active_api_keys
+from .config import (
+    PAID_PLAN_MODELS,
+    active_api_keys,
+    custom_provider_endpoint_digest,
+    custom_providers_map,
+    is_custom_provider,
+    is_loopback_url,
+)
 from .orchestrator import (
     DiscussionEngine,
     EXTERNAL_CHAIR_AGENTS,
@@ -93,12 +100,53 @@ def validate_participants(personas):
     return None
 
 
-def validate_session_routes(cfg, routes):
+def validate_session_routes(cfg, routes, *, allow_custom_remote=False, expected_custom_digests=None):
     api_routes = [item for item in routes if not is_managed_agent(item)]
     if not api_routes:
         return None
+    custom_routes = [item for item in api_routes if is_custom_provider(item.get("provider"))]
+    builtin_routes = [item for item in api_routes if not is_custom_provider(item.get("provider"))]
+    if custom_routes:
+        custom_map = custom_providers_map(cfg)
+        expected_digests = expected_custom_digests if isinstance(expected_custom_digests, dict) else {}
+        for item in custom_routes:
+            prov = item["provider"]
+            if prov not in custom_map:
+                return ValidationIssue(
+                    "custom_provider_missing",
+                    "Özel sağlayıcı bulunamadı",
+                    f"Kayıtlı özel sağlayıcı bulunamadı: {prov}. Ayarlardan ekleyin veya rolü güncelleyin.",
+                    open_settings=True,
+                )
+            info = custom_map[prov]
+            if not str(item.get("model") or info.get("default_model") or "").strip():
+                return ValidationIssue(
+                    "custom_model_missing",
+                    "Model eksik",
+                    f"{info['name']} için bir model kimliği belirtilmelidir.",
+                    open_settings=True,
+                )
+            if prov in expected_digests:
+                current_digest = custom_provider_endpoint_digest(info["base_url"])
+                if current_digest != expected_digests[prov]:
+                    return ValidationIssue(
+                        "custom_provider_changed",
+                        "Özel sağlayıcı değişti",
+                        f"{info['name']} uç noktası oturum kaydından sonra değişmiş; güvenli devam için yeni oturum başlatın.",
+                        open_settings=True,
+                    )
+            if not is_loopback_url(info["base_url"]) and not allow_custom_remote:
+                return ValidationIssue(
+                    "custom_remote_confirmation_required",
+                    "Uzak özel sağlayıcı onayı",
+                    f"{info['name']} uzak bir adrese bağlanıyor ve ücretlendirme politikası bilinmiyor. "
+                    "Başlatmadan önce uzak sağlayıcı iznini onaylayın.",
+                    open_settings=False,
+                )
+    if not builtin_routes:
+        return None
     route = cfg["routing"]
-    providers = {item["provider"] for item in api_routes}
+    providers = {item["provider"] for item in builtin_routes}
     if route["mode"] == "paid" and not route["paid_enabled"]:
         return ValidationIssue(
             "paid_disabled",
@@ -117,7 +165,7 @@ def validate_session_routes(cfg, routes):
         )
     keys = active_api_keys(cfg)
     if route.get("paid_plan_only"):
-        chosen_models = {item["model"] for item in api_routes}
+        chosen_models = {item["model"] for item in builtin_routes}
         if providers != {"openrouter"} or not chosen_models <= PAID_PLAN_MODELS:
             return ValidationIssue(
                 "paid_plan_scope",
@@ -140,6 +188,11 @@ def validate_summary_retry(engine, cfg):
         return ValidationIssue("external_chair", "Harici başkan", "Harici başkan oturumunda API özeti yenilenemez.")
     if engine.completed_rounds != engine.rounds or engine.session_status not in ("completed", "summary_failed"):
         return ValidationIssue("incomplete_session", "Eksik oturum", "Nihai rapor için tüm turlar tamamlanmış olmalı.")
+    if is_custom_provider(engine.summary_provider):
+        custom_map = custom_providers_map(cfg)
+        if engine.summary_provider not in custom_map:
+            return ValidationIssue("custom_provider_missing", "Özel sağlayıcı", "Başkanın kullandığı özel sağlayıcı artık kayıtlı değil.")
+        return None
     if cfg["routing"]["mode"] != engine.routing_config["mode"]:
         return ValidationIssue(
             "layer_changed",
@@ -161,6 +214,8 @@ def create_discussion_engine(project, personas, rounds, cfg, *, sessions_dir=Non
     summary_provider = cfg.get("summary_provider")
     summary_model = cfg.get("summary_model")
     session_path = new_session_dir(project, sessions_dir=sessions_dir)
+    kwargs = dict(engine_kwargs)
+    kwargs.setdefault("custom_providers", custom_providers_map(cfg))
     return DiscussionEngine(
         project,
         personas,
@@ -174,7 +229,7 @@ def create_discussion_engine(project, personas, rounds, cfg, *, sessions_dir=Non
         discussion_options=cfg.get("discussion_options"),
         require_plan_approval=require_plan_approval,
         external_chair=external_chair,
-        **engine_kwargs,
+        **kwargs,
     )
 
 
@@ -198,7 +253,7 @@ def can_resume_session(state, *, allow_external_chair=False, allow_external_part
 
 def prepare_resumed_engine(source, cfg, *, sessions_dir, require_plan_approval=True,
                            allow_external_chair=False, allow_external_participants=False, allow_cli_agents=False,
-                           **engine_kwargs):
+                           allow_custom_remote=False, **engine_kwargs):
     """Validate and restore an incomplete session into a fresh session directory without mutating the source."""
     path = _source_session_path(sessions_dir, source)
     with SessionLock(path, update_metadata=False):
@@ -207,11 +262,13 @@ def prepare_resumed_engine(source, cfg, *, sessions_dir, require_plan_approval=T
                                         require_plan_approval=require_plan_approval,
                                         allow_external_chair=allow_external_chair,
                                         allow_external_participants=allow_external_participants,
-                                        allow_cli_agents=allow_cli_agents, **engine_kwargs)
+                                        allow_cli_agents=allow_cli_agents,
+                                        allow_custom_remote=allow_custom_remote, **engine_kwargs)
 
 
 def _prepare_restored_engine(state, source, cfg, *, sessions_dir, require_plan_approval,
-                             allow_external_chair, allow_external_participants, allow_cli_agents, **engine_kwargs):
+                             allow_external_chair, allow_external_participants, allow_cli_agents,
+                             allow_custom_remote=False, **engine_kwargs):
     root = Path(sessions_dir)
     if not DiscussionEngine.can_resume_round(state):
         raise ValueError("Eksik tur bulunamadı")
@@ -247,17 +304,25 @@ def _prepare_restored_engine(state, source, cfg, *, sessions_dir, require_plan_a
     routes = [*api_personas, *pinned_routes]
     if external_chair is None:
         routes.append(summary)
-    if routes and state["usage_mode"] != cfg["routing"]["mode"]:
+    builtin_routes = [r for r in routes if not is_custom_provider(r.get("provider"))]
+    if builtin_routes and state["usage_mode"] != cfg["routing"]["mode"]:
         return None, None, ValidationIssue(
             "layer_mismatch",
             "Kullanım katmanı",
             "Devam etmek için bu kayıtta kullanılan API katmanını seçin.",
             open_settings=True,
         )
-    issue = validate_session_routes(cfg, routes)
+    issue = validate_session_routes(
+        cfg,
+        routes,
+        allow_custom_remote=allow_custom_remote,
+        expected_custom_digests=state.get("custom_provider_digests"),
+    )
     if issue is not None:
         return None, None, issue
     options = normalize_plan_options(state.get("discussion_options"))
+    kwargs = dict(engine_kwargs)
+    kwargs.setdefault("custom_providers", custom_providers_map(cfg))
     engine = DiscussionEngine(
         state["project"],
         personas,
@@ -270,7 +335,7 @@ def _prepare_restored_engine(state, source, cfg, *, sessions_dir, require_plan_a
         discussion_options=options,
         require_plan_approval=require_plan_approval,
         external_chair=external_chair,
-        **engine_kwargs,
+        **kwargs,
     )
     engine.restore_round(state, source)
     engine.session_path = new_session_dir(engine.project, sessions_dir=root)
@@ -292,7 +357,8 @@ def _source_session_path(sessions_dir, source):
 
 def prepare_revision_engine(source, cfg, *, sessions_dir, revision_note="", participants=None,
                             require_plan_approval=True, allow_external_chair=False,
-                            allow_external_participants=False, allow_cli_agents=False, **engine_kwargs):
+                            allow_external_participants=False, allow_cli_agents=False,
+                            allow_custom_remote=False, **engine_kwargs):
     path = _source_session_path(sessions_dir, source)
     with SessionLock(path, update_metadata=False):
         state = read_session_state(path)
@@ -309,7 +375,7 @@ def prepare_revision_engine(source, cfg, *, sessions_dir, revision_note="", part
         engine, options, issue = _prepare_restored_engine(
             state, source, cfg, sessions_dir=sessions_dir, require_plan_approval=require_plan_approval,
             allow_external_chair=allow_external_chair, allow_external_participants=allow_external_participants,
-            allow_cli_agents=allow_cli_agents, **engine_kwargs)
+            allow_cli_agents=allow_cli_agents, allow_custom_remote=allow_custom_remote, **engine_kwargs)
         if issue:
             return engine, options, issue
         engine.resumed_from = None

@@ -1,11 +1,113 @@
+import hashlib
+import ipaddress
 import json
 from copy import deepcopy
 from datetime import datetime
+import re
 import shutil
 from pathlib import Path
+from urllib.parse import urlparse
 
 from .plan_options import normalize_plan_options
 from .storage import atomic_write
+
+CUSTOM_PROVIDER_PREFIX = "custom:"
+_CUSTOM_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+
+
+def is_custom_provider(provider) -> bool:
+    if not isinstance(provider, str) or not provider.startswith(CUSTOM_PROVIDER_PREFIX):
+        return False
+    slug = provider[len(CUSTOM_PROVIDER_PREFIX):]
+    return bool(_CUSTOM_ID_RE.fullmatch(slug))
+
+
+def normalize_custom_provider_url(url: str) -> str:
+    if not isinstance(url, str):
+        raise ValueError("Sağlayıcı URL'si metin olmalı.")
+    cleaned = url.strip().rstrip("/")
+    if not cleaned or any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+        raise ValueError("Sağlayıcı URL'si boşluk veya kontrol karakteri içeremez.")
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("Sağlayıcı URL'si yalnızca http:// veya https:// ile başlamalı.")
+    if not parsed.hostname:
+        raise ValueError("Sağlayıcı URL'si geçerli bir sunucu adı içermeli.")
+    if parsed.username or parsed.password:
+        raise ValueError("Sağlayıcı URL'si içinde kullanıcı adı veya parola bulunamaz.")
+    return cleaned
+
+
+def is_loopback_url(url: str) -> bool:
+    try:
+        host = (urlparse(url).hostname or "").strip().lower()
+    except Exception:
+        return False
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def custom_provider_endpoint_digest(url: str) -> str:
+    normalized = normalize_custom_provider_url(url)
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
+
+
+def normalize_custom_providers(entries, *, strict: bool = False) -> list[dict]:
+    if not isinstance(entries, list):
+        if strict and entries is not None:
+            raise ValueError("custom_providers bir liste olmalı.")
+        return []
+    result: list[dict] = []
+    seen_ids: set[str] = set()
+    for raw in entries:
+        if not isinstance(raw, dict):
+            if strict:
+                raise ValueError("Her özel sağlayıcı kaydı bir nesne olmalı.")
+            continue
+        pid = str(raw.get("id") or "").strip().lower()
+        if pid.startswith(CUSTOM_PROVIDER_PREFIX):
+            pid = pid[len(CUSTOM_PROVIDER_PREFIX):]
+        if not _CUSTOM_ID_RE.fullmatch(pid):
+            if strict:
+                raise ValueError(f"Geçersiz özel sağlayıcı kimliği: {pid!r} (küçük harf, rakam, - ve _ kullanın).")
+            continue
+        if pid in seen_ids:
+            if strict:
+                raise ValueError(f"Aynı kimlikte birden fazla özel sağlayıcı var: {pid}")
+            continue
+        name = str(raw.get("name") or pid).strip()[:80]
+        if not name:
+            name = pid
+        try:
+            base_url = normalize_custom_provider_url(str(raw.get("base_url") or ""))
+        except ValueError:
+            if strict:
+                raise
+            continue
+        api_key = str(raw.get("api_key") or "").strip()
+        default_model = str(raw.get("default_model") or "").strip()[:160]
+        seen_ids.add(pid)
+        result.append({
+            "id": pid,
+            "name": name,
+            "base_url": base_url,
+            "api_key": api_key,
+            "default_model": default_model,
+        })
+    return result
+
+
+def custom_providers_map(cfg) -> dict[str, dict]:
+    if not isinstance(cfg, dict):
+        return {}
+    return {
+        f"{CUSTOM_PROVIDER_PREFIX}{entry['id']}": entry
+        for entry in normalize_custom_providers(cfg.get("custom_providers"))
+    }
 
 CONFIG_DIR = Path.home() / ".yz_panel"
 CONFIG_FILE = CONFIG_DIR / "config.json"
@@ -149,7 +251,8 @@ def load_config():
     SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
     if not CONFIG_FILE.exists():
         data = deepcopy(DEFAULT_CONFIG)
-        data.update(routing=deepcopy(DEFAULT_ROUTING), paid_api_keys={p: "" for p in DEFAULT_CONFIG["api_keys"]}, custom_models=[])
+        data.update(routing=deepcopy(DEFAULT_ROUTING), paid_api_keys={p: "" for p in DEFAULT_CONFIG["api_keys"]},
+                    custom_models=[], custom_providers=[])
         apply_paid_plan_preset(data)
         save_config(data)
         return data
@@ -173,10 +276,12 @@ def load_config():
         data["routing"] = {**deepcopy(DEFAULT_ROUTING), **data.get("routing", {})}
         data.setdefault("paid_api_keys", {p: "" for p in DEFAULT_CONFIG["api_keys"]})
         data.setdefault("custom_models", [])
+        data["custom_providers"] = normalize_custom_providers(data.get("custom_providers"))
         return data
     except Exception:
         data = deepcopy(DEFAULT_CONFIG)
-        data.update(routing=deepcopy(DEFAULT_ROUTING), paid_api_keys={p: "" for p in DEFAULT_CONFIG["api_keys"]}, custom_models=[])
+        data.update(routing=deepcopy(DEFAULT_ROUTING), paid_api_keys={p: "" for p in DEFAULT_CONFIG["api_keys"]},
+                    custom_models=[], custom_providers=[])
         return data
 
 
@@ -192,5 +297,9 @@ def save_config(cfg):
 def active_api_keys(cfg, mode=None):
     mode = mode or cfg.get("routing", {}).get("mode", "free")
     if mode == "free":
-        return {"openrouter": cfg.get("api_keys", {}).get("openrouter", "")}
-    return dict(cfg.get("paid_api_keys", {}))
+        keys = {"openrouter": cfg.get("api_keys", {}).get("openrouter", "")}
+    else:
+        keys = dict(cfg.get("paid_api_keys", {}))
+    for pid, entry in custom_providers_map(cfg).items():
+        keys[pid] = entry.get("api_key", "")
+    return keys

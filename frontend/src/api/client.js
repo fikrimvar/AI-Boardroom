@@ -84,7 +84,11 @@ export function downloadText(filename, content, mimeType = 'text/plain; charset=
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function sourceLabel(entry) {
+export function isCustomProvider(provider) {
+  return typeof provider === 'string' && provider.startsWith('custom:');
+}
+
+export function sourceLabel(entry, customProviders = []) {
   if (!entry) return 'OpenRouter API';
   if (entry.kind === 'cli_agent' || entry.kind === 'external') {
     if (entry.agent === 'codex') return 'Codex CLI';
@@ -93,6 +97,13 @@ export function sourceLabel(entry) {
   }
   const prov = (entry.provider || 'openrouter').toLowerCase();
   if (prov === 'openrouter') return 'OpenRouter API';
+  if (prov.startsWith('custom:')) {
+    const slug = prov.slice('custom:'.length);
+    const matched = (customProviders || []).find(
+      (item) => item?.provider === prov || item?.id === slug
+    );
+    return matched?.name || `${slug} (Özel)`;
+  }
   return prov.charAt(0).toUpperCase() + prov.slice(1) + ' API';
 }
 

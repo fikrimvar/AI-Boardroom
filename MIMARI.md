@@ -1,6 +1,6 @@
-# AI-Boardroom v2.3.0 — Mimari ve Kod Bağlam Haritası
+# AI-Boardroom v2.4.0 — Mimari ve Kod Bağlam Haritası
 
-AI-Boardroom, yerel abonelikli CLI ajanlarını (**Codex CLI**, **Antigravity CLI**) ve HTTP API modellerini (**OpenRouter**) aynı insan denetimli müzakere motorunda birleştiren çoklu arayüzlü yerel uygulamadır.
+AI-Boardroom, yerel abonelikli CLI ajanlarını (**Codex CLI**, **Antigravity CLI**), yerel/özel OpenAI-uyumlu sağlayıcıları (**Ollama**, **LM Studio**, **vLLM**, `custom:<id>`) ve HTTP API modellerini (**OpenRouter**) aynı insan denetimli müzakere motorunda birleştiren çoklu arayüzlü yerel uygulamadır.
 
 Çekirdek motor (`ai_boardroom/`) tamamen arayüzden bağımsızdır; dört ayrı istemci katmanı (**Modern Web/pywebview**, **MCP `stdio`**, **Terminal/JSONL** ve yedek **PyQt6 `--qt`**) aynı oturum ve güvenlik kurallarını paylaşır.
 
@@ -112,6 +112,7 @@ sequenceDiagram
 | **Salt Okunur CLI Sınırı (Fail-Closed)** (`agent_catalog.py`, `agent_transport.py`) | Codex CLI (`--sandbox read-only`) ve Antigravity CLI (`--mode plan --sandbox` + `permissions.deny` ayar dosyası) salt okunur yetenek doğrulaması geçmeden tartışmaya alınmaz. Alt süreç ortamından harici API anahtarları temizlenir ve `AI_BOARDROOM_NO_NESTED_MCP=1` ile iç içe MCP çağrısı engellenir. |
 | **Süreç Ağacı ve Düşünme Seviyesine Duyarlı Süre** (`agent_transport.py`) | Windows’ta Win32 Job Object + `taskkill /T /F` (`CREATE_NO_WINDOW`), POSIX’te `killpg` ile alt süreç ağaçları eksiksiz sonlandırılır; temizlik doğrulanamazsa `AgentCleanupError` yeni çağrıları kilitler. Varsayılan süreler düşünme seviyesine göre ölçeklenir (`low: 240s`, `medium: 300s`, `high: 420s`, `xhigh/max: 600s`) ve canlı çıktı akışı varken `+120s` ek süre tanınır. |
 | **Açık Onaylı Kodlama Devri** (`coding_handoff.py`) | Masaüstü uygulamasında `confirmed_by_user=True` ve geçerli hedef çalışma klasörü olmadan kodlama başlatılmaz; plan bütünlüğü `sha256` özetiyle doğrulanır. MCP tarafında `boardroom_plan_decision(action="handoff")` kendiliğinden süreç başlatmaz, yalnızca doğrulanmış devir paketini aktif ajana döndürür. |
+| **Özel / Yerel OpenAI-Uyumlu Sağlayıcı Güvenliği** (`config.py`, `api_transport.py`, `session_service.py`) | `custom:<id>` uç noktalarında yalnızca `http://`/`https://` kabul edilir, URL içi kimlik bilgisi ve boşluk reddedilir; `httpx.Client(follow_redirects=False)` ile yönlendirme üzerinden anahtar sızıntısı önlenir. Uzak (`non-loopback`) sağlayıcılar için açık `allow_custom_remote=True` onayı gerekir; `transcript.json` içine ham `base_url` yazılmaz, yalnızca 16 karakterlik `SHA-256` uç nokta özeti (`custom_provider_digests`) saklanır ve `resume`/`revise` sırasında değişim kontrol edilir. |
 | **Gizlilik Maskelemesi** (`process_console.py`, `session_log.py`) | API anahtarları, Bearer token’lar, ajan oturum UUID’leri ve kişisel yerel kullanıcı yolları Süreç Konsolu’ndan, hata özetlerinden ve dışa aktarılan raporlardan temizlenir. |
 
 ---
@@ -172,6 +173,6 @@ sequenceDiagram
 
 ## Doğrulama ve Test Altyapısı
 
-- **Otomatik birim ve entegrasyon testleri (261 test):** `.\.venv\Scripts\python.exe -m unittest discover -s tests -q` — motor, yönlendirme, taşıma, CLI, MCP `stdio` ([test_v22_phase3_mcp.py](tests/test_v22_phase3_mcp.py)), `AgentBridge` ve süreç ağacı temizliği ([test_v22_phase2.py](tests/test_v22_phase2.py)), FastAPI/SSE Web API ve Süreç Konsolu ([test_v23_web_api.py](tests/test_v23_web_api.py)) ve PyQt6 bağımsızlık denetimi ([test_architecture.py](tests/test_architecture.py)).
+- **Otomatik birim ve entegrasyon testleri (273 test):** `.\.venv\Scripts\python.exe -m unittest discover -s tests -q` — motor, yönlendirme, taşıma, CLI, MCP `stdio` ([test_v22_phase3_mcp.py](tests/test_v22_phase3_mcp.py)), `AgentBridge` ve süreç ağacı temizliği ([test_v22_phase2.py](tests/test_v22_phase2.py)), FastAPI/SSE Web API ve Süreç Konsolu ([test_v23_web_api.py](tests/test_v23_web_api.py)), özel/yerel sağlayıcılar ve kurulum betikleri ([test_v24_custom_providers_and_install.py](tests/test_v24_custom_providers_and_install.py)) ve PyQt6 bağımsızlık denetimi ([test_architecture.py](tests/test_architecture.py)).
 - **Yedek Qt duman testi:** `.\.venv\Scripts\python.exe tests\gui_smoke.py` (ağsız, geçici profille).
 - **Canlı sağlayıcı doğrulama betikleri:** `tools/live_*.py` yalnızca açıkça `--run` verildiğinde ağa çıkar.

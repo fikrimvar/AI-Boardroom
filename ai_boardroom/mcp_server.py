@@ -232,6 +232,7 @@ class BoardroomMcpApp:
             mode: str | None = None,
             allow_paid: bool = False,
             allow_fallback: bool = False,
+            allow_custom_remote: bool = False,
             discussion_options: dict[str, Any] | None = None,
         ) -> dict[str, Any]:
             _check_nested_mcp()
@@ -244,6 +245,7 @@ class BoardroomMcpApp:
                 mode=mode,
                 allow_paid=allow_paid,
                 allow_fallback=allow_fallback,
+                allow_custom_remote=allow_custom_remote,
                 discussion_options=discussion_options,
             )
             status = self._enriched_status()
@@ -264,6 +266,7 @@ class BoardroomMcpApp:
             allow_paid: bool = False,
             allow_fallback: bool = False,
             allow_cli_agents: bool = True,
+            allow_custom_remote: bool = False,
         ) -> dict[str, Any]:
             _check_nested_mcp()
             res = _run_controller(
@@ -272,6 +275,7 @@ class BoardroomMcpApp:
                 allow_paid=allow_paid,
                 allow_fallback=allow_fallback,
                 allow_cli_agents=allow_cli_agents,
+                allow_custom_remote=allow_custom_remote,
             )
             status = self._enriched_status()
             return _sanitize_payload(
@@ -473,6 +477,7 @@ class BoardroomMcpApp:
             target_agent: str | None = None,
             workspace_path: str | None = None,
             allow_paid: bool = False,
+            allow_custom_remote: bool = False,
         ) -> dict[str, Any]:
             if action == "revise":
                 _check_nested_mcp()
@@ -486,6 +491,7 @@ class BoardroomMcpApp:
                 target_agent=target_agent,
                 workspace_path=workspace_path,
                 allow_paid=allow_paid,
+                allow_custom_remote=allow_custom_remote,
             )
             if action == "handoff":
                 res = {

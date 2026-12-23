@@ -8,7 +8,7 @@ import PlanPage from './pages/PlanPage';
 import HistoryPage from './pages/HistoryPage';
 import SettingsPage from './pages/SettingsPage';
 import UsagePage from './pages/UsagePage';
-import { apiRequest, downloadText, subscribeEvents } from './api/client';
+import { apiRequest, downloadText, isCustomProvider, subscribeEvents } from './api/client';
 
 function nowTime() {
   return new Date().toTimeString().slice(0, 8);
@@ -260,20 +260,43 @@ export default function App() {
   const handleResumeSession = async (source) => {
     const target = sessions.find((s) => s.session_id === source);
     let allowPaid = false;
-    const needsPaid = settings?.routing?.mode === 'paid' && (
-      (target?.participants || []).some((p) => p.kind !== 'cli_agent') ||
-      (target?.chair && target.chair.kind !== 'cli_agent')
-    );
+    let allowCustomRemote = false;
+    const roleList = [
+      ...(target?.participants || []),
+      ...(target?.chair ? [target.chair] : []),
+    ];
+    const apiRoles = roleList.filter((r) => r.kind !== 'cli_agent' && r.kind !== 'external');
+    const needsPaid =
+      settings?.routing?.mode === 'paid' &&
+      apiRoles.some((r) => !isCustomProvider(r.provider || 'openrouter'));
     if (needsPaid) {
       if (!window.confirm('Bu oturumu devam ettirmek ücretli OpenRouter API çağrısı yapabilir. Onaylıyor musunuz?')) {
         return;
       }
       allowPaid = true;
     }
+    const customByProv = Object.fromEntries(
+      (settings?.custom_providers || []).map((cp) => [cp.provider || `custom:${cp.id}`, cp])
+    );
+    const hasRemoteCustom = apiRoles.some((r) => {
+      const cp = customByProv[r.provider || ''];
+      return cp && !cp.is_local;
+    });
+    if (hasRemoteCustom) {
+      if (!window.confirm('Bu oturum uzak bir özel sağlayıcı kullanıyor. Uzak çağrıya onay veriyor musunuz?')) {
+        return;
+      }
+      allowCustomRemote = true;
+    }
     try {
       const res = await apiRequest('/api/session/resume', {
         method: 'POST',
-        body: { source, allow_paid: allowPaid, allow_fallback: false },
+        body: {
+          source,
+          allow_paid: allowPaid,
+          allow_custom_remote: allowCustomRemote,
+          allow_fallback: false,
+        },
       });
       setStatusSnap(res.status);
       setRecoveryCandidate(null);
@@ -381,14 +404,26 @@ export default function App() {
 
   const handleRevisePlan = async ({ session_id, revision_note }) => {
     let allowPaid = false;
-    if (settings?.routing?.mode === 'paid') {
-      const hasApi = (settings?.personas || []).some((p) => p.kind !== 'cli_agent') || settings?.chair?.kind !== 'cli_agent';
-      if (hasApi) {
-        if (!window.confirm('Revizyon turu ücretli OpenRouter API çağrısı yapabilir. Onaylıyor musunuz?')) {
-          return;
-        }
-        allowPaid = true;
+    let allowCustomRemote = false;
+    const target = sessions.find((s) => s.session_id === session_id);
+    const roleList = target
+      ? [...(target.participants || []), ...(target.chair ? [target.chair] : [])]
+      : [...(settings?.personas || []), ...(settings?.chair ? [settings.chair] : [])];
+    const apiRoles = roleList.filter((r) => r.kind !== 'cli_agent' && r.kind !== 'external');
+    if (settings?.routing?.mode === 'paid' && apiRoles.some((r) => !isCustomProvider(r.provider || 'openrouter'))) {
+      if (!window.confirm('Revizyon turu ücretli OpenRouter API çağrısı yapabilir. Onaylıyor musunuz?')) {
+        return;
       }
+      allowPaid = true;
+    }
+    const customByProv = Object.fromEntries(
+      (settings?.custom_providers || []).map((cp) => [cp.provider || `custom:${cp.id}`, cp])
+    );
+    if (apiRoles.some((r) => customByProv[r.provider || ''] && !customByProv[r.provider || ''].is_local)) {
+      if (!window.confirm('Revizyon turu uzak bir özel sağlayıcı çağrısı yapabilir. Onaylıyor musunuz?')) {
+        return;
+      }
+      allowCustomRemote = true;
     }
     try {
       const res = await apiRequest('/api/session/plan-decision', {
@@ -398,6 +433,7 @@ export default function App() {
           session_id,
           revision_note,
           allow_paid: allowPaid,
+          allow_custom_remote: allowCustomRemote,
         },
       });
       setStatusSnap(res.status);
@@ -485,6 +521,10 @@ export default function App() {
     } catch (err) {
       notify(err.message, 'error');
     }
+  };
+
+  const handleScanCustomProviderModels = async (payload) => {
+    return apiRequest('/api/custom-providers/models', { method: 'POST', body: payload });
   };
 
   const handleRefreshOpenRouterModels = async () => {
@@ -586,6 +626,7 @@ export default function App() {
             onRefreshAgents={() => refreshAgents(true)}
             openRouterModels={openRouterModels}
             onRefreshOpenRouterModels={handleRefreshOpenRouterModels}
+            onScanCustomProviderModels={handleScanCustomProviderModels}
             onSaveSettings={handleSaveSettings}
             busy={busy}
           />

@@ -45,13 +45,21 @@ def _boolean(value, field):
     return value
 
 
-def _route(value):
+def _route(value, custom_map=None):
     if not isinstance(value, dict):
         raise CommandError("invalid_params", "Model seçimi provider ve model alanlarını içermeli.")
     provider = _text(value.get("provider"), "provider")
-    if provider not in DEFAULT_MODELS:
+    if provider in DEFAULT_MODELS:
+        model = _text(value.get("model", ""), "model", empty=True) or DEFAULT_MODELS[provider]
+    elif config.is_custom_provider(provider):
+        cmap = custom_map if isinstance(custom_map, dict) else {}
+        if provider not in cmap:
+            raise CommandError("custom_provider_missing", f"Kayıtlı özel sağlayıcı bulunamadı: {provider}")
+        model = _text(value.get("model", ""), "model", empty=True) or str(cmap[provider].get("default_model") or "").strip()
+        if not model:
+            raise CommandError("custom_model_missing", f"{cmap[provider]['name']} için bir model kimliği belirtilmelidir.")
+    else:
         raise CommandError("invalid_params", "Geçersiz model sağlayıcısı.")
-    model = _text(value.get("model", ""), "model", empty=True) or DEFAULT_MODELS[provider]
     if not is_valid_model_id(model):
         raise CommandError("invalid_params", "Geçersiz model kimliği.")
     return {"provider": provider, "model": model}
@@ -61,7 +69,7 @@ def _is_external_chair(value):
     return is_managed_agent(value)
 
 
-def _chair(value):
+def _chair(value, custom_map=None):
     if not isinstance(value, dict):
         raise CommandError("invalid_params", "Başkan seçimi API modeli veya harici başkan nesnesi olmalı.")
     if ("kind" in value and value.get("kind") != "api") or "agent" in value:
@@ -69,10 +77,10 @@ def _chair(value):
             return managed_chair_definition(value)
         except ValueError as exc:
             raise CommandError("invalid_params", str(exc)) from None
-    return _route(value)
+    return _route(value, custom_map=custom_map)
 
 
-def _participants(values):
+def _participants(values, custom_map=None):
     if not isinstance(values, list):
         raise CommandError("invalid_params", "participants bir liste olmalı.")
     people = []
@@ -110,7 +118,7 @@ def _participants(values):
                     person[field] = cleaned
             people.append(person)
             continue
-        route = _route(value)
+        route = _route(value, custom_map=custom_map)
         people.append({"name": _text(value.get("name"), "name"),
                        "role": _text(value.get("role"), "role"), **route})
     return people
@@ -135,9 +143,9 @@ class CliSession:
     COMMANDS = {
         "help": (),
         "participants": ("participants", "chair"),
-        "start": ("project", "participants", "chair", "rounds", "mode", "allow_paid", "discussion_options", "allow_fallback"),
-        "resume": ("source", "allow_paid", "allow_fallback", "allow_cli_agents"),
-        "plan_decision": ("action", "session_id", "format", "revision_note", "participants", "target_agent", "workspace_path", "allow_paid"),
+        "start": ("project", "participants", "chair", "rounds", "mode", "allow_paid", "discussion_options", "allow_fallback", "allow_custom_remote"),
+        "resume": ("source", "allow_paid", "allow_fallback", "allow_cli_agents", "allow_custom_remote"),
+        "plan_decision": ("action", "session_id", "format", "revision_note", "participants", "target_agent", "workspace_path", "allow_paid", "allow_custom_remote"),
         "status": (),
         "message": ("text", "kind"),
         "continue": (),
@@ -240,8 +248,9 @@ class CliSession:
                            {"provider": state["summary_provider"], "model": state["summary_model"]})
             return {"participants": state["participants"], "chair": chair_state}
         settings = self._settings()
-        people = _participants(settings["personas"] if participants is None else participants)
-        moderator = _chair(self._configured_chair(settings) if chair is None else chair)
+        custom_map = config.custom_providers_map(settings)
+        people = _participants(settings["personas"] if participants is None else participants, custom_map=custom_map)
+        moderator = _chair(self._configured_chair(settings) if chair is None else chair, custom_map=custom_map)
         _validate(session_service.validate_participants(people))
         if participants is not None or chair is not None:
             settings["personas"] = people
@@ -254,13 +263,14 @@ class CliSession:
 
     @_serialized
     def start(self, project=None, participants=None, chair=None, rounds=None, mode=None, allow_paid=False,
-              discussion_options=None, allow_fallback=False):
+              discussion_options=None, allow_fallback=False, allow_custom_remote=False):
         self._ensure_idle()
         project = _text(project, "project")
         _validate(session_service.validate_project(project))
         settings = deepcopy(self._settings())
-        people = _participants(settings["personas"] if participants is None else participants)
-        moderator = _chair(self._configured_chair(settings) if chair is None else chair)
+        custom_map = config.custom_providers_map(settings)
+        people = _participants(settings["personas"] if participants is None else participants, custom_map=custom_map)
+        moderator = _chair(self._configured_chair(settings) if chair is None else chair, custom_map=custom_map)
         _validate(session_service.validate_participants(people))
         rounds = settings["rounds"] if rounds is None else rounds
         if type(rounds) is not int or not 1 <= rounds <= 10:
@@ -270,6 +280,7 @@ class CliSession:
             raise CommandError("invalid_params", "mode free veya paid olmalı.")
         _boolean(allow_paid, "allow_paid")
         _boolean(allow_fallback, "allow_fallback")
+        _boolean(allow_custom_remote, "allow_custom_remote")
         settings["routing"].update(mode=mode, paid_enabled=(mode == "paid" and allow_paid),
                                    automatic_fallback=allow_fallback, free_catalog_fallback=allow_fallback)
         if discussion_options is not None:
@@ -287,7 +298,7 @@ class CliSession:
             routes = [*api_people, moderator]
         else:
             routes = api_people
-        _validate(session_service.validate_session_routes(settings, routes))
+        _validate(session_service.validate_session_routes(settings, routes, allow_custom_remote=allow_custom_remote))
 
         engine = session_service.create_discussion_engine(
             project, people, rounds, settings, sessions_dir=self.sessions_dir,
@@ -361,15 +372,18 @@ class CliSession:
         return settings, entry["state"]
 
     @_serialized
-    def resume(self, source=None, allow_paid=False, allow_fallback=False, allow_cli_agents=True):
+    def resume(self, source=None, allow_paid=False, allow_fallback=False, allow_cli_agents=True,
+               allow_custom_remote=False):
         self._ensure_idle()
         source = _text(source, "source")
         _boolean(allow_cli_agents, "allow_cli_agents")
+        _boolean(allow_custom_remote, "allow_custom_remote")
         settings, _ = self._source_settings(source, allow_paid, allow_fallback)
         try:
             engine, _, issue = session_service.prepare_resumed_engine(
                 source, settings, sessions_dir=self.sessions_dir, allow_external_chair=True,
-                allow_external_participants=True, allow_cli_agents=allow_cli_agents, **self.engine_kwargs)
+                allow_external_participants=True, allow_cli_agents=allow_cli_agents,
+                allow_custom_remote=allow_custom_remote, **self.engine_kwargs)
         except session_service.SessionLockError as exc:
             raise CommandError("session_locked", str(exc)) from None
         except ValueError as exc:
@@ -379,11 +393,12 @@ class CliSession:
 
     @_serialized
     def plan_decision(self, action=None, session_id=None, format="json", revision_note="", participants=None,
-                      target_agent=None, workspace_path=None, allow_paid=False):
+                      target_agent=None, workspace_path=None, allow_paid=False, allow_custom_remote=False):
         self._ensure_idle()
         if action not in ("save", "revise", "handoff"):
             raise CommandError("invalid_params", "action save, revise veya handoff olmalı.")
         _boolean(allow_paid, "allow_paid")
+        _boolean(allow_custom_remote, "allow_custom_remote")
         source = _text(self.session_id if session_id is None else session_id, "session_id")
         # A paid revision requires explicit allow_paid or an active explicitly authorized session.
         current = self.engine if source == self.session_id else None
@@ -400,7 +415,7 @@ class CliSession:
             engine, _, issue = session_service.prepare_revision_engine(
                 source, settings, sessions_dir=self.sessions_dir, revision_note=revision_note,
                 participants=participants, allow_external_chair=True, allow_external_participants=True,
-                allow_cli_agents=True, **self.engine_kwargs)
+                allow_cli_agents=True, allow_custom_remote=allow_custom_remote, **self.engine_kwargs)
         except session_service.SessionLockError as exc:
             raise CommandError("session_locked", str(exc)) from None
         except ValueError as exc:

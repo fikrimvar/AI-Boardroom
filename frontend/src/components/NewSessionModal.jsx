@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Play, ShieldAlert } from 'lucide-react';
-import { sourceLabel } from '../api/client';
+import { isCustomProvider, sourceLabel } from '../api/client';
 import ModalShell from './ModalShell';
 
 export default function NewSessionModal({
@@ -14,6 +14,7 @@ export default function NewSessionModal({
   const [rounds, setRounds] = useState(settings?.rounds || 2);
   const [mode, setMode] = useState(settings?.routing?.mode || 'free');
   const [allowPaid, setAllowPaid] = useState(false);
+  const [allowCustomRemote, setAllowCustomRemote] = useState(false);
   const [scale, setScale] = useState(settings?.discussion_options?.project_scale || 'individual');
   const [codePolicy, setCodePolicy] = useState(settings?.discussion_options?.code_policy || 'none');
   const [planDetail, setPlanDetail] = useState(settings?.discussion_options?.plan_detail || 'auto');
@@ -22,6 +23,7 @@ export default function NewSessionModal({
     if (!open) return;
     setProject('');
     setAllowPaid(false);
+    setAllowCustomRemote(false);
     setRounds(settings?.rounds || 2);
     setMode(settings?.routing?.mode || 'free');
     setScale(settings?.discussion_options?.project_scale || 'individual');
@@ -31,8 +33,31 @@ export default function NewSessionModal({
 
   const personas = settings?.personas || [];
   const chair = settings?.chair || {};
-  const hasApiRoles = personas.some((p) => p.kind !== 'cli_agent') || chair.kind !== 'cli_agent';
-  const canSubmit = project.trim().length > 0 && (!hasApiRoles || mode !== 'paid' || allowPaid) && !starting;
+  const customProviders = settings?.custom_providers || [];
+  const customByProvider = Object.fromEntries(
+    customProviders.map((cp) => [cp.provider || `custom:${cp.id}`, cp])
+  );
+  const activeApiRoles = [
+    ...personas.filter((p) => p.kind !== 'cli_agent'),
+    ...(chair.kind !== 'cli_agent' ? [chair] : []),
+  ];
+  const hasBuiltinApiRoles = activeApiRoles.some((r) => !isCustomProvider(r.provider || 'openrouter'));
+  const remoteCustomNames = [
+    ...new Set(
+      activeApiRoles
+        .map((r) => r.provider || '')
+        .filter((prov) => isCustomProvider(prov))
+        .map((prov) => customByProvider[prov])
+        .filter((cp) => cp && !cp.is_local)
+        .map((cp) => cp.name || cp.id)
+    ),
+  ];
+  const needsRemoteCustomConsent = remoteCustomNames.length > 0;
+  const canSubmit =
+    project.trim().length > 0 &&
+    (!hasBuiltinApiRoles || mode !== 'paid' || allowPaid) &&
+    (!needsRemoteCustomConsent || allowCustomRemote) &&
+    !starting;
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -41,7 +66,8 @@ export default function NewSessionModal({
       project: project.trim(),
       rounds: Number(rounds),
       mode,
-      allow_paid: mode === 'paid' && allowPaid,
+      allow_paid: hasBuiltinApiRoles && mode === 'paid' && allowPaid,
+      allow_custom_remote: needsRemoteCustomConsent && allowCustomRemote,
       allow_fallback: false,
       discussion_options: {
         project_scale: scale,
@@ -152,19 +178,19 @@ export default function NewSessionModal({
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-surface-container-lowest border border-outline-variant text-label-md"
             >
               <span className="font-semibold text-on-surface">{p.name}</span>
-              <span className="text-on-surface-variant">{sourceLabel(p)}</span>
+              <span className="text-on-surface-variant">{sourceLabel(p, customProviders)}</span>
               <span className="font-mono text-[11px] text-outline">{p.model}</span>
             </span>
           ))}
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-primary-container border border-primary-border text-label-md text-on-primary-container">
             <span className="font-semibold">Başkan</span>
-            <span>{sourceLabel(chair)}</span>
+            <span>{sourceLabel(chair, customProviders)}</span>
             <span className="font-mono text-[11px]">{chair.model}</span>
           </span>
         </div>
       </div>
 
-      {hasApiRoles && (
+      {hasBuiltinApiRoles && (
         <div className="rounded bg-surface border border-outline-variant p-3 flex flex-col gap-2">
           <div className="flex items-center justify-between gap-3">
             <span className="text-label-md text-on-surface">API Kullanım Katmanı</span>
@@ -204,6 +230,24 @@ export default function NewSessionModal({
             </label>
           )}
         </div>
+      )}
+
+      {needsRemoteCustomConsent && (
+        <label className="flex items-start gap-2 text-body-sm text-on-warning-container bg-warning-container border border-warning-border rounded p-3 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={allowCustomRemote}
+            onChange={(e) => setAllowCustomRemote(e.target.checked)}
+            className="mt-0.5 rounded border-outline text-primary focus:ring-primary"
+          />
+          <span className="flex items-center gap-1.5">
+            <ShieldAlert className="w-4 h-4 shrink-0 text-warning" />
+            <span>
+              Uzak özel sağlayıcı kullanılıyor (<strong>{remoteCustomNames.join(', ')}</strong>) ve ücretlendirme
+              politikası bilinmiyor. Bu oturumda uzak sağlayıcı çağrılarına açık onay veriyorum.
+            </span>
+          </span>
+        </label>
       )}
     </ModalShell>
   );

@@ -1,15 +1,16 @@
 # AI-Boardroom
 
-**İnsan denetimli çoklu model müzakeresi, hibrit CLI ajan kurulu ve resmî MCP karar platformu (`v2.3.0`)**
+**İnsan denetimli çoklu model müzakeresi, hibrit CLI/Yerel LLM kurulu ve resmî MCP karar platformu (`v2.4.0`)**
 
 > **Canlı Kullanım Demosu (YouTube · 3 dk):** https://youtu.be/zcrIvIhk6gw
 
-AI-Boardroom, yerel abonelikli kodlama ajanlarını (**Codex CLI** ve **Antigravity CLI**) ve **OpenRouter API modellerini** aynı tartışma masasında bir araya getiren masaüstü/web uygulaması ve resmî **MCP (`stdio`)** sunucusudur. Konuyu, uzmanlık rollerini, başkan seçimini ve tur sayısını siz belirlersiniz. Katılımcılar salt okunur sınır içinde gerekçeli görüşler sunar, birbirinin sorularını yanıtlar ve önerilere destek veya itiraz bildirir. Otomatik model/sağlayıcı geçişi varsayılan olarak kapalıdır; nihai plan yalnızca açık onayınızla üretilir ve sonrasında **Planı Kaydet**, **Planı Revize Et** veya açık onaylı **Kodlama Ajanına Devret** seçeneklerinden birini seçersiniz.
+AI-Boardroom, yerel abonelikli kodlama ajanlarını (**Codex CLI** ve **Antigravity CLI**), yerel/özel OpenAI-uyumlu modelleri (**Ollama, LM Studio, vLLM, özel `base_url`**) ve **OpenRouter API modellerini** aynı tartışma masasında bir araya getiren masaüstü/web uygulaması ve resmî **MCP (`stdio`)** sunucusudur. Konuyu, uzmanlık rollerini, başkan seçimini ve tur sayısını siz belirlersiniz. Katılımcılar salt okunur sınır içinde gerekçeli görüşler sunar, birbirinin sorularını yanıtlar ve önerilere destek veya itiraz bildirir. Otomatik model/sağlayıcı geçişi varsayılan olarak kapalıdır; nihai plan yalnızca açık onayınızla üretilir ve sonrasında **Planı Kaydet**, **Planı Revize Et** veya açık onaylı **Kodlama Ajanına Devret** seçeneklerinden birini seçersiniz.
 
-**v2.3.0 Öne Çıkan Özellikler:**
-- **Modern Masaüstü / Web Arayüzü (`FastAPI + SSE + React/Tailwind + pywebview`):** Siyah konsol penceresi açmadan sessiz başlatma, yerel masaüstü ikonu, **Açık / Koyu / Sistem** tema desteği, taşınabilir/boyutlandırılabilir pencereler ve sürüklenebilir Canlı Aktivite çekmecesi. *(Eski PyQt6 arayüzü `--qt` parametresiyle yedek olarak korunur.)*
-- **API Anahtarsız veya Hibrit Kurul (`Codex CLI + Antigravity CLI + OpenRouter API`):** Yalnızca yerel CLI aboneliklerinizle sıfır API anahtarıyla çalışabilir veya OpenRouter modellerini aynı kurulda birleştirebilirsiniz. Her katılımcının model, düşünme seviyesi (`reasoning_effort`) ve oturum kimliği ayrı korunur; salt okunur çalışma doğrulanamayan CLI ajanı çalıştırılmaz.
-- **Salt Okunur Süreç Konsolu:** `Kullanım ve Günlük → Süreç Konsolu` sekmesinde arka planda çalışan CLI komutları, çıkış kodları, süreler ve gizlilik maskelemesinden geçmiş kayıtlar canlı izlenir.
+**v2.4.0 Öne Çıkan Özellikler:**
+- **Tek Adımda Sıfırdan Kurulum (`Kurulum.bat` / `install.sh`):** Python 3.12+, `.venv`, bağımlılıklar, modül sağlık testi, salt okunur CLI/Ollama durum kontrolü ve isteğe bağlı Windows masaüstü kısayolu tek betikle hazırlanır; makineye sessizce küresel araç kurulmaz.
+- **Yerel ve Özel OpenAI-Uyumlu Sağlayıcılar (`Ollama`, `LM Studio`, `vLLM`, 3./4. API Hesapları):** `Kurul ve Ayarlar` ekranından yerel veya uzak OpenAI-uyumlu sağlayıcı ekleyip modelleri tarayabilir; OpenRouter, Codex CLI ve Antigravity CLI ile **aynı hibrit kurulda** çalıştırabilirsiniz. Yerel loopback (`127.0.0.1` / `localhost`) çağrıları ücretsiz katman izni veya OpenRouter kotasına takılmaz; uzak özel sağlayıcılar için başlatma öncesi açık kullanıcı onayı istenir.
+- **4 Durumlu CLI Kurulum Yardımcısı:** `Kurul ve Ayarlar` üst şeridi Codex ve Antigravity için *CLI bulunamadı / Oturum açılması gerekiyor / Salt okunur çalışma doğrulanamadı / Kullanıma hazır* durumlarını ve kopyalanabilir resmî kurulum/oturum komutlarını gösterir.
+- **Modern Masaüstü / Web Arayüzü (`FastAPI + SSE + React/Tailwind + pywebview`):** Siyah konsol penceresi açmadan sessiz başlatma, yerel masaüstü ikonu, **Açık / Koyu / Sistem** tema desteği, taşınabilir/boyutlandırılabilir pencereler ve maskeli salt okunur **Süreç Konsolu**. *(Eski PyQt6 arayüzü `--qt` parametresiyle yedek olarak korunur.)*
 - **Resmî MCP `stdio` Sunucusu:** Codex ve Antigravity içinden aynı tartışma motorunu yönetmek için 17 araç, 3 gizlilik filtreli kaynak ve 2 istem sunar ([MCP_KURULUM.md](MCP_KURULUM.md)).
 
 ---
@@ -40,38 +41,41 @@ AI-Boardroom, yerel abonelikli kodlama ajanlarını (**Codex CLI** ve **Antigrav
 
 ---
 
-## Kurulum (Ortak Adımlar)
+## Sıfırdan Kurulum (Tek Adımda)
 
-Windows ve Python 3.12 ile doğrulandı. PowerShell’de:
+### Windows (Doğrulandı · Python 3.12+)
+
+Depoyu indirdikten sonra **`Kurulum.bat`** dosyasına çift tıklayın veya PowerShell’de çalıştırın:
 
 ```powershell
 git clone https://github.com/fikrimvar/AI-Boardroom.git
 cd AI-Boardroom
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-lock.txt
+.\Kurulum.bat
 ```
+
+`Kurulum.bat` ([tools/install.ps1](tools/install.ps1)) sırasıyla Python 3.12+ kontrolü yapar, `.venv` oluşturur, `requirements-lock.txt` bağımlılıklarını yükler, modül sağlık kontrolünü çalıştırır, yerel `codex` / `agy` / `ollama` durumunu salt okunur raporlar ve isteğe bağlı masaüstü kısayolu ekler. *(Etkileşimsiz kullanım: `powershell -ExecutionPolicy Bypass -File tools\install.ps1 -NonInteractive -SkipShortcut`.)*
 
 > **Not:** Derlenmiş React/Tailwind arayüzü `ai_boardroom/web/static/` altında hazır gelir; uygulamayı çalıştırmak için Node.js kurmanız gerekmez. (Yalnızca ön yüz kodunda geliştirme yaparken `frontend/` altında `npm install && npm run build` gerekir.)
 
 ### macOS ve Linux
 
-`Baslat.bat` ve `Test.bat` yalnızca Windows içindir. macOS (Apple Silicon / Intel) veya Linux’ta Python 3.12+ ile:
+macOS (Apple Silicon / Intel) veya Linux’ta Python 3.12+ ile:
 
 ```bash
 git clone https://github.com/fikrimvar/AI-Boardroom.git
 cd AI-Boardroom
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-python -m ai_boardroom
+chmod +x install.sh
+./install.sh
+./.venv/bin/python -m ai_boardroom
 ```
 
-> Dosya yolları (`~/.yz_panel`) ve alt süreç yapısı macOS/Linux uyumludur; canlı masaüstü doğrulaması şu ana kadar Windows üzerinde yapılmıştır.
+> `install.sh`, `.venv` + `requirements.txt` kurulumunu ve sağlık denetimini yapar. Dosya yolları (`~/.yz_panel`) ve alt süreç yapısı macOS/Linux uyumludur; ancak `install.sh` ve canlı masaüstü arayüzü şu ana kadar yalnızca Windows üzerinde fiilen test edilmiştir.
 
 ### Başlatıcılar
 
 | Başlatıcı | Kullanım |
 | --- | --- |
+| `Kurulum.bat` / `install.sh` | Sıfırdan tek adımda `.venv`, bağımlılık kurulumu, sağlık testi ve ortam kontrolü yapar. |
 | `Baslat.bat` | Modern Web/pywebview masaüstü arayüzünü sessiz başlatır (siyah konsol açılmaz). |
 | `.\Baslat.bat --browser` | Modern arayüzü varsayılan tarayıcınızda (`127.0.0.1`) açar. |
 | `.\Baslat.bat --qt` | Eski PyQt6 masaüstü arayüzünü yedek olarak açar. |
@@ -81,9 +85,9 @@ python -m ai_boardroom
 
 ---
 
-## İlk Kullanım — 3 Kurulum Senaryosu
+## İlk Kullanım — 4 Kurulum Senaryosu
 
-İhtiyacınıza göre aşağıdaki üç yoldan birini seçerek hemen başlayabilirsiniz:
+İhtiyacınıza göre aşağıdaki dört yoldan birini seçerek hemen başlayabilirsiniz:
 
 ### Senaryo A — API Anahtarsız (Yalnızca CLI Abonelikleri: Codex ve/veya Antigravity)
 
@@ -91,19 +95,28 @@ OpenRouter hesabınız yoksa veya hiç API anahtarı kullanmak istemiyorsanız y
 
 1. Makinenizde **Codex CLI** (`codex`) ve/veya **Antigravity CLI** (`agy`) kurulu olduğundan ve kendi abonelik hesabınızla oturum açtığınızdan emin olun (`codex login status` / `agy models`).
 2. `Baslat.bat` ile uygulamayı açın.
-3. Sol menüden **Kurul ve Ayarlar** ekranına geçip **CLI Kataloglarını Yenile** düğmesine tıklayın. Üst şeritte `Codex CLI: Hazır (... · salt okunur doğrulandı)` ve/veya `Antigravity CLI: Hazır (... · plan + sandbox doğrulandı)` etiketlerini görün.
+3. Sol menüden **Kurul ve Ayarlar** ekranına geçip **CLI Kataloglarını Yenile** düğmesine tıklayın. Eksik kurulum veya oturum varsa **CLI Kurulum Yardımcısı** 4 durumlu rehberde kopyalanabilir resmî komutları gösterir.
 4. Tüm tartışma katılımcılarının ve **Başkan (Plan Yazarı)** bölümünün kaynağını **Codex CLI** veya **Antigravity CLI** olarak seçin; canlı keşfedilen listeden istediğiniz modeli ve **Düşünme Seviyesi**ni belirleyip **Ayarları Kaydet**’e basın.
 5. **+ Yeni Oturum** ile konunuzu yazıp tartışmayı başlatın. **OpenRouter anahtarı, API kredisi veya ücretli API izni gerekmez.** *(CLI aboneliklerinizin kendi kullanım kotaları geçerlidir.)*
 
-### Senaryo B — OpenRouter ve Hibrit Kurul (Ücretsiz veya Ücretli API + CLI)
+### Senaryo B — Yerel LLM veya 3./4. OpenAI-Uyumlu Sağlayıcı (Ollama · LM Studio · vLLM · Özel Sunucu)
+
+Güçlü yerel bilgisayarınızda internet/API maliyeti olmadan çalışmak veya başka bir OpenAI-uyumlu API hesabını kurula katmak için:
+
+1. **Kurul ve Ayarlar → Yerel ve Özel Sağlayıcılar** bölümünde **+ Ollama (Yerel)** (`http://127.0.0.1:11434/v1`), **+ LM Studio (Yerel)** (`http://127.0.0.1:1234/v1`) veya **+ Özel OpenAI-Uyumlu** şablonuna tıklayın.
+2. **Modelleri Tara** düğmesiyle sunucunuzdaki mevcut modelleri çekin (veya model kimliğini elle yazın) ve **Ayarları Kaydet**’e basın.
+3. Dilediğiniz katılımcının veya Başkanın **Kaynak** menüsünden eklediğiniz sağlayıcıyı seçin; isterseniz aynı kurulda **Ollama + Codex CLI + OpenRouter** modellerini bir arada çalıştırın.
+4. Yerel loopback (`127.0.0.1` / `localhost` / `::1`) sağlayıcıları OpenRouter kotasından bağımsızdır; uzak (`non-loopback`) özel sağlayıcılar için oturum başlatırken açık kullanıcı onayı istenir.
+
+### Senaryo C — OpenRouter ve Hibrit Kurul (Ücretsiz veya Ücretli API + CLI)
 
 1. `Baslat.bat` ile uygulamayı açıp **Kurul ve Ayarlar** ekranına geçin.
 2. Sayfanın altındaki **OpenRouter API Anahtarı ve Model Kütüphanesi** bölümünde ücretsiz ve/veya ücretli OpenRouter anahtarınızı girin. Ücretli modelleri kullanacaksanız **Ücretli Katman** ve **Ücretli model çağrılarına açık izin ver** seçeneklerini işaretleyin.
 3. **Kataloğu Yenile** ile güncel OpenRouter model listesini yerelde önbelleğe alın.
-4. Katılımcılarda dilediğiniz rolleri **OpenRouter API**, dilediğiniz rolleri **Codex CLI** veya **Antigravity CLI** olarak karma (hibrit) biçimde atayıp **Ayarları Kaydet**’e basın.
+4. Katılımcılarda dilediğiniz rolleri **OpenRouter API**, **Yerel/Özel Sağlayıcı**, **Codex CLI** veya **Antigravity CLI** olarak karma (hibrit) biçimde atayıp **Ayarları Kaydet**’e basın.
 5. Otomatik model/sağlayıcı geçişi varsayılan olarak kapalıdır; hiçbir model onayınız olmadan değiştirilmez.
 
-### Senaryo C — Codex veya Antigravity İçinden MCP Sunucusu Olarak Kullanma
+### Senaryo D — Codex veya Antigravity İçinden MCP Sunucusu Olarak Kullanma
 
 AI-Boardroom’u masaüstü penceresi açmadan doğrudan **Codex** veya **Antigravity** sohbetinizin içinden yönetmek için MCP sunucusunu ekleyin. Adım adım komutlar, `config.toml` / `mcp_config.json` örnekleri ve sorun giderme için [MCP_KURULUM.md](MCP_KURULUM.md) kılavuzuna bakın.
 
@@ -111,14 +124,15 @@ AI-Boardroom’u masaüstü penceresi açmadan doğrudan **Codex** veya **Antigr
 
 ## Sağlayıcı ve Ajan Destek Matrisi
 
-| Sağlayıcı / Platform | v2.3.0 Durumu | Notlar |
+| Sağlayıcı / Platform | v2.4.0 Durumu | Notlar |
 | --- | --- | --- |
-| **Codex CLI** | Tam destek | Canlı model/düşünme keşfi, `--sandbox read-only`, izole oturum kimliği, açık onaylı kodlama devri |
-| **Antigravity CLI (`agy`)** | Tam destek | Canlı model/düşünme keşfi, `--mode plan --sandbox`, izole oturum kimliği, açık onaylı kodlama devri |
+| **Codex CLI** | Tam destek | Canlı model/düşünme keşfi, `--sandbox read-only`, 4 durumlu kurulum rehberi, açık onaylı kodlama devri |
+| **Antigravity CLI (`agy`)** | Tam destek | Canlı model/düşünme keşfi, `--mode plan --sandbox`, 4 durumlu kurulum rehberi, açık onaylı kodlama devri |
+| **Yerel LLM (`Ollama`, `LM Studio`, `vLLM`)** | Tam destek (`v2.4.0`) | `custom:<id>` ile sıfır API anahtarlı loopback çalışma, `/v1/models` tarama, hibrit kurulda tam uyum |
+| **3./4. Özel OpenAI-Uyumlu API Uç Noktaları** | Tam destek (`v2.4.0`) | Özel `base_url` + maskeli anahtar, yönlendirmesiz HTTP güvenliği, uzak çağrı açık onayı, SHA-256 uç nokta özeti |
 | **OpenRouter API** | Tam destek | Ücretsiz ve ücretli katman, canlı katalog, bakiye/kota takibi, token tavanı yönetimi |
-| **OpenAI / Anthropic / Gemini / Groq (Doğrudan API)** | Kısmi destek | Çekirdek taşıma katmanı ([api_transport.py](ai_boardroom/api_transport.py)) hazır; modern Web arayüzünde anahtar ve model yönetimi **v2.4.0** hedefinde |
-| **Yerel LLM (Ollama, LM Studio, vLLM, özel `base_url`)** | Planlandı (`v2.4.0`) | Güçlü yerel bilgisayarlarda internet ve API maliyeti olmadan kurul çalıştırma ([YOL_HARITASI.md](YOL_HARITASI.md)) |
-| **Ek CLI Ajanları (Claude Code, Gemini CLI) ve Çoklu Hesap** | Planlandı (`v2.4.0`) | Adaptör mimarisi hazır; salt okunur keşif ve çoklu profil desteği ([YOL_HARITASI.md](YOL_HARITASI.md)) |
+| **OpenAI / Anthropic / Gemini / Groq (Doğrudan API)** | Çekirdek + Özel Uç Nokta | OpenAI-uyumlu uç noktalar `custom:<id>` ile hemen kullanılabilir; yerleşik çoklu anahtar arayüzü sonraki sürümde |
+| **Ek CLI Ajanları (Claude Code, Gemini CLI) ve Çoklu CLI Hesabı** | Planlandı (`v2.5.0`) | Adaptör mimarisi hazır; canlı ortam doğrulamasıyla birlikte eklenecek ([YOL_HARITASI.md](YOL_HARITASI.md)) |
 
 ---
 
@@ -191,7 +205,7 @@ ai_boardroom/web/static/  Derlenmiş React/Tailwind arayüzü (Node.js gerektirm
 ai_boardroom/ui/       PyQt6 yedek masaüstü arayüzü (--qt)
 frontend/              React 19 + Vite + Tailwind arayüz kaynak kodu
 design/stitch/         Modern arayüz tasarım sistemi rehberi (DESIGN.md)
-tests/                 261 çevrimdışı birim/entegrasyon testi ve gui_smoke.py
+tests/                 273 çevrimdışı birim/entegrasyon testi ve gui_smoke.py
 tools/                 Windows kısayol betiği, doküman görselleri ve açık --run canlı testleri
 ```
 

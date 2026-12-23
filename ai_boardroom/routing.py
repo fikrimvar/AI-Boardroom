@@ -7,7 +7,7 @@ import math
 import threading
 import time
 
-from .config import DEFAULT_ROUTING, OPENROUTER_MODELS, PAID_PLAN_MODELS
+from .config import DEFAULT_ROUTING, OPENROUTER_MODELS, PAID_PLAN_MODELS, is_custom_provider
 from .model_catalog import fetch_catalog, has_paid_text_price, is_free
 
 
@@ -172,9 +172,10 @@ PACER = RequestPacer()
 
 
 class RoutePolicy:
-    def __init__(self, config=None, catalog_loader=None):
+    def __init__(self, config=None, catalog_loader=None, custom_providers=None):
         self.config = deepcopy({**DEFAULT_ROUTING, **(config or {})})
         self.catalog_loader = catalog_loader
+        self.custom_providers = deepcopy(custom_providers or {})
         self.catalog = None
         self.all_catalog = {}
         self.catalog_checked_at = ""
@@ -197,6 +198,15 @@ class RoutePolicy:
 
     def candidates(self, provider, model, keys, excluded=()):
         primary = {"provider": provider, "model": model}
+        if is_custom_provider(provider):
+            if provider not in self.custom_providers:
+                raise PolicyError("Seçilen özel sağlayıcı kaydı bulunamadı.")
+            if not model or not str(model).strip():
+                raise PolicyError("Özel sağlayıcı için model kimliği gerekli.")
+            if (provider, model) in excluded:
+                return []
+            # Özel/yerel sağlayıcılar asla başka bir sağlayıcıya veya hesaba sessiz geçiş yapmaz.
+            return [primary]
         mode = self.config["mode"]
         if self.config.get("paid_plan_only"):
             if mode != "paid" or provider != "openrouter" or model not in PAID_PLAN_MODELS:
@@ -217,7 +227,8 @@ class RoutePolicy:
             if not self.config.get("paid_enabled"):
                 raise PolicyError("Ücretli katman açıkça etkinleştirilmedi.")
             fallback = ([] if self.config.get("paid_plan_only") else
-                        [dict(item) for item in self.config.get("paid_fallbacks", [])])
+                        [dict(item) for item in self.config.get("paid_fallbacks", [])
+                         if not is_custom_provider(item.get("provider"))])
             if provider == "openrouter":
                 paid_chat_models = self.chat_catalog()
                 if model not in paid_chat_models:
