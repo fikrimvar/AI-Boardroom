@@ -1,9 +1,14 @@
 import json
+import hashlib
+import os
+import stat
+import re
 from dataclasses import dataclass
 from html import escape
 from textwrap import shorten
 from uuid import uuid4
-from datetime import datetime
+from datetime import datetime, timezone
+from pathlib import Path
 
 from .config import SESSIONS_DIR
 from .plan_options import CODE_POLICIES, OUTPUT_LIMITS, PLAN_DETAILS, PROJECT_SCALES, normalize_plan_options, resolve_plan_detail
@@ -12,6 +17,128 @@ from .storage import atomic_write
 PLAN_SECTION_TITLE = "Nihai öneri ve uygulanabilir sonraki adımlar"
 PLAN_BODY_HEADING = "### Modelin önerisi — insan incelemesi gerekli"
 PLAN_REVIEW_HEADING = "## Plan kontrol notları"
+
+
+class SessionLockError(RuntimeError):
+    pass
+
+
+class SessionLock:
+    """Persistent lock file with an OS-owned exclusive lock, released on process exit."""
+
+    def __init__(self, session_path, *, filename="session.lock", update_metadata=True):
+        directory = Path(session_path)
+        self.path = directory / filename
+        if not update_metadata and not self.path.exists() and not self.path.is_symlink():
+            # Legacy source directories did not have lock files. Keep the
+            # original directory intact while serializing its resume/revision.
+            digest = hashlib.sha256(directory.name.encode("utf-8")).hexdigest()
+            self.path = directory.parent / f".{digest}.session.lock"
+        self._stream = None
+        self.update_metadata = update_metadata
+
+    def acquire(self):
+        if self._stream is not None:
+            raise SessionLockError("Oturum kilidi zaten alındı.")
+        try:
+            if self.path.is_symlink() or (self.path.exists() and
+                    getattr(self.path.lstat(), "st_file_attributes", 0) &
+                    getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)):
+                raise SessionLockError("Oturum kilidi geçersiz.")
+            stream = self.path.open("a+b")
+        except OSError:
+            raise SessionLockError("Oturum kilit dosyası açılamadı.") from None
+        try:
+            if os.name == "nt":
+                import msvcrt
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            stream.seek(0, os.SEEK_END)
+            if self.update_metadata or stream.tell() == 0:
+                stream.seek(0)
+                stream.truncate()
+                stream.write(json.dumps({"pid": os.getpid(), "timestamp": datetime.now(timezone.utc).isoformat()}).encode("utf-8"))
+                stream.flush()
+        except OSError:
+            stream.close()
+            raise SessionLockError("Oturum başka bir işlem tarafından kilitlendi.") from None
+        self._stream = stream
+        return self
+
+    def release(self):
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            stream.close()
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+def sanitize_state_for_export(state, *, secrets=()):
+    """Return a detached public value without transport credentials or local identities."""
+    private_fields = {
+        "threadid", "conversationid", "clisessionid", "agentsessionid", "agentsessions",
+        "localagentsessions", "apikey", "apikeys", "paidapikeys", "authorization",
+        "accesstoken", "refreshtoken", "token", "secret", "password",
+    }
+    secret_values = {value for value in secrets if isinstance(value, str) and len(value) >= 4}
+
+    def collect(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if re.sub(r"[^a-z0-9]", "", str(key).lower()) in private_fields:
+                    if isinstance(item, str) and len(item) >= 4:
+                        secret_values.add(item)
+                    elif isinstance(item, dict):
+                        secret_values.update(v for v in item.values() if isinstance(v, str) and len(v) >= 4)
+                else:
+                    collect(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                collect(item)
+
+    collect(state)
+
+    def clean(value):
+        if isinstance(value, dict):
+            return {clean(key): clean(item) for key, item in value.items()
+                    if re.sub(r"[^a-z0-9]", "", str(key).lower()) not in private_fields}
+        if isinstance(value, (list, tuple)):
+            return [clean(item) for item in value]
+        if isinstance(value, str):
+            for secret in sorted(secret_values, key=len, reverse=True):
+                value = value.replace(secret, "[gizli]")
+            value = re.sub(r"(?i)(?:[a-z]:[\\/]+users[\\/]+|/home/|/Users/)[^\s\"'<>|]+",
+                           "[kişisel yol]", value)
+            value = re.sub(r"(?i)\b(?:sk-(?:or-v1-)?|AIza)[A-Za-z0-9_-]{12,}\b", "[gizli]", value)
+            value = re.sub(r"(?i)(\b(?:thread_id|conversation_id|api_key|authorization)[\"']?\s*[:=]\s*)(?:Bearer\s+)?[\"']?[^\s,;\"']+[\"']?",
+                           r"\1[gizli]", value)
+        return value
+
+    return clean(state)
+
+
+def local_agent_secrets(session_path):
+    """Known raw IDs are redacted even if an agent echoes one in free text."""
+    if session_path is None:
+        return ()
+    path = Path(session_path) / "agent_sessions.local.json"
+    try:
+        if path.is_symlink() or not path.is_file():
+            return ()
+        records = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(records, dict):
+            return ()
+        return tuple(record[key] for record in records.values() if isinstance(record, dict)
+                     for key in ("thread_id", "conversation_id") if isinstance(record.get(key), str))
+    except (OSError, ValueError):
+        return ()
 
 
 def extract_application_task(summary):
@@ -49,31 +176,41 @@ def session_status_label(status):
 
 def external_chair_notice(state):
     chair = state.get("chair") or {}
-    if not isinstance(chair, dict) or chair.get("kind") != "external":
+    if not isinstance(chair, dict) or chair.get("kind") not in ("external", "cli_agent"):
         return ""
     agent_name = chair.get("agent")
     agent = agent_name.capitalize() if agent_name in ("codex", "antigravity") else "Bilinmiyor"
-    return (f"Harici başkan (bildirilen kaynak: {agent}). Başkan için AI-Boardroom API çağrısı yapılmaz. "
-            "Harici abonelik tüketimi ve maliyeti API sayaçlarına dahil değildir.")
+    label = "CLI ajan başkan" if chair.get("kind") == "cli_agent" else "Harici başkan"
+    identity = " · ".join(str(chair[key]) for key in ("model", "reasoning_effort") if chair.get(key))
+    if identity:
+        agent += " · " + identity
+    return (f"{label} (bildirilen kaynak: {agent}). Başkan için AI-Boardroom API çağrısı yapılmaz. "
+            "Harici abonelik tüketimi ve maliyeti API sayaçlarına dahil değildir."
+            + (" CLI abonelik kullanımı API maliyetine dahil değildir." if chair.get("kind") == "cli_agent" else ""))
 
 
 def external_participants_notice(state):
     participants = [p for p in (state.get("participants") or [])
-                    if isinstance(p, dict) and p.get("kind") == "external"]
+                    if isinstance(p, dict) and p.get("kind") in ("external", "cli_agent")]
     if not participants:
         return ""
     agents = []
     for p in participants:
         agent_name = p.get("agent")
         label = agent_name.capitalize() if agent_name in ("codex", "antigravity") else "Bilinmiyor"
+        if p.get("kind") == "cli_agent":
+            label += " (CLI ajan)"
         if label not in agents:
             agents.append(label)
     return (f"Harici katılımcılar (bildirilen kaynak: {', '.join(agents)}). "
             "Harici katılımcılar için AI-Boardroom API çağrısı yapılmaz. "
-            "Harici abonelik tüketimi ve maliyeti API sayaçlarına dahil değildir.")
+            "Harici abonelik tüketimi ve maliyeti API sayaçlarına dahil değildir."
+            + (" CLI abonelik kullanımı API maliyetine dahil değildir."
+               if any(p.get("kind") == "cli_agent" for p in participants) else ""))
 
 
 def new_session_dir(project_text, sessions_dir=None):
+    project_text = sanitize_state_for_export(project_text)
     safe_title = "".join(c if c.isalnum() else "_" for c in project_text[:30]).strip("_")
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     dir_name = f"{timestamp}_{safe_title}_{uuid4().hex[:8]}"
@@ -90,7 +227,8 @@ def save_transcript_json(session_path, project, transcript, **state):
         "transcript": transcript
     }
     data.update(state)
-    atomic_write(session_path / "transcript.json", json.dumps(data, ensure_ascii=False, indent=4))
+    atomic_write(session_path / "transcript.json", json.dumps(
+        sanitize_state_for_export(data, secrets=local_agent_secrets(session_path)), ensure_ascii=False, indent=4))
 
 
 def build_user_objection_report(objections):
@@ -136,6 +274,8 @@ def _order_summary_for_report(summary_text):
 
 def build_summary_report(project, transcript, summary_text, summary_source_label="Bilinmiyor", session_status="completed", state=None):
     """Ozet (kim cikardi) + tur tur tartisma dokumu tek bir Markdown metninde."""
+    project, transcript, summary_text, summary_source_label, state = sanitize_state_for_export(
+        [project, transcript, summary_text, summary_source_label, state])
     date = (state or {}).get("timestamp") or datetime.now().isoformat()
     last_error = (state or {}).get("last_error")
     option_lines = []
@@ -199,6 +339,7 @@ def build_summary_report(project, transcript, summary_text, summary_source_label
 
 
 def build_discussion_report(transcript, state=None, *, include_trace=True):
+    transcript, state = sanitize_state_for_export([transcript, state])
     lines = ["## Tur Tur Tartisma" if include_trace else "## Tur Tur Tartışma", ""]
 
     grouped = {}
@@ -223,7 +364,7 @@ def build_discussion_report(transcript, state=None, *, include_trace=True):
             if extension["instruction"]:
                 lines.extend([f"**Kullanıcı isteği:** {extension['instruction']}", ""])
         for entry in grouped.get(key, []):
-            if entry.get("participant_kind") == "external":
+            if entry.get("participant_kind") in ("external", "cli_agent"):
                 ext_bits = [part for part in (entry.get("agent"), entry.get("model"), entry.get("reasoning_effort")) if part]
                 model_txt = f" — {' · '.join(ext_bits)}" if ext_bits else " — Harici ajan"
             else:
@@ -244,13 +385,14 @@ def build_discussion_report(transcript, state=None, *, include_trace=True):
                     lines.append(f"**Kullanıcı seçimiyle model devri: {item['from']['actual_model']} → "
                                  f"{item['to']['actual_model']}.**")
                 lines.append("")
-            elif include_trace and entry.get("participant_kind") == "external":
+            elif include_trace and entry.get("participant_kind") in ("external", "cli_agent"):
                 src_labels = {"reported": "bildirilen", "declared": "tanımlanan"}
                 agent_label = entry.get("agent") or "bilinmiyor"
                 model_val = entry.get("model") or "bildirilmedi"
                 model_src = src_labels.get(entry.get("model_source"), "")
                 model_part = f"{model_val} ({model_src})" if model_src else model_val
-                parts = [f"Harici ajan: {agent_label}", f"Model: {model_part}"]
+                label = "CLI ajan" if entry.get("participant_kind") == "cli_agent" else "Harici ajan"
+                parts = [f"{label}: {agent_label}", f"Model: {model_part}"]
                 if entry.get("reasoning_effort"):
                     effort_src = src_labels.get(entry.get("reasoning_effort_source"), "")
                     effort_part = f"{entry['reasoning_effort']} ({effort_src})" if effort_src else entry["reasoning_effort"]
@@ -276,6 +418,7 @@ def save_incomplete_report(session_path, project, transcript, state):
 
 
 def build_routing_report(state):
+    state = sanitize_state_for_export(state)
     calls = state.get("api_calls", [])
     events = state.get("routing_events", [])
     mode = {"free": "Ücretsiz", "paid": "Ücretli / diğer", "legacy": "Eski kayıt"}.get(state.get("usage_mode", "legacy"), "Bilinmiyor")
@@ -289,6 +432,12 @@ def build_routing_report(state):
         lines.extend([notice, ""])
     if p_notice := external_participants_notice(state):
         lines.extend([p_notice, ""])
+    if state.get("agent_calls"):
+        lines.extend(["### Ajan aboneliği kullanımı", "API maliyetine dahil değildir.", ""])
+        for call in state["agent_calls"]:
+            lines.append("- " + " | ".join(str(call.get(key) or "—") for key in
+                         ("kind", "speaker", "agent", "purpose", "model", "reasoning_effort",
+                          "role_session_ref", "status", "error_code")))
     quota = state.get("free_quota")
     if quota:
         lines.append(f"Başlangıç günlük kota sorgusu: {quota.get('used', '?')}/{quota.get('limit', '?')}; kalan {quota.get('remaining', '?')} (sorgu anındaki değer).")
@@ -319,6 +468,7 @@ def build_routing_report(state):
 
 
 def build_api_html(state):
+    state = sanitize_state_for_export(state)
     from html import escape
     def safe(value):
         return escape(str(value))
@@ -372,6 +522,16 @@ def build_api_html(state):
         header += "<p>" + safe(f"{event.get('time', '')} | {labels.get(event.get('event'), event.get('event'))} | {event.get('purpose', '')} | "
                               f"{event.get('provider', '')} / {event.get('model', '')} | {reasons.get(event.get('reason'), event.get('reason', ''))} | "
                               f"HTTP {event.get('http_status', '—')} | {detail} | {event.get('seconds', '—')} sn") + "</p>"
+    if state.get("agent_calls"):
+        fields = ("kind", "agent", "speaker", "purpose", "model", "reasoning_effort",
+                  "role_session_ref", "status", "error_code")
+        header += ("<h3>Ajan aboneliği kullanımı</h3><p>API maliyetine dahil değildir.</p>"
+                   "<table border='1' cellpadding='5'><tr><th>Tür</th><th>Ajan</th><th>Rol</th>"
+                   "<th>Amaç</th><th>Model</th><th>Düşünme seviyesi</th><th>Rol referansı</th>"
+                   "<th>Durum</th><th>Hata</th></tr>")
+        for call in state["agent_calls"]:
+            header += "<tr>" + "".join(f"<td>{safe(call.get(field) or '—')}</td>" for field in fields) + "</tr>"
+        header += "</table>"
     return header
 
 
@@ -380,7 +540,7 @@ def read_session_state(session_path):
     if not json_path.is_file():
         return {}
     data = json.loads(json_path.read_text(encoding="utf-8-sig"))
-    return data if isinstance(data, dict) else {}
+    return sanitize_state_for_export(data, secrets=local_agent_secrets(session_path)) if isinstance(data, dict) else {}
 
 
 def load_session_report(session_path):
@@ -392,7 +552,7 @@ def load_session_report(session_path):
             data.get("summary") or "Nihai rapor oluşturulmadı.",
             data.get("summary_source") or "—", session_status=data["status"], state=data)
     elif md_path.exists():
-        report = md_path.read_text(encoding="utf-8")
+        report = sanitize_state_for_export(md_path.read_text(encoding="utf-8"))
     elif data:
         report = build_summary_report(data.get("project", ""), data.get("transcript", []),
                                       "Eski kayıt; nihai durum bilgisi yok.", session_status="legacy")
@@ -523,6 +683,7 @@ def load_history_views(session_path):
 
 def build_tracking_html(state):
     """Readable current and historical evidence without exposing raw JSON."""
+    state = sanitize_state_for_export(state)
     def safe(value):
         return escape(str(value))
 

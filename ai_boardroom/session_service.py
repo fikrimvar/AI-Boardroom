@@ -1,21 +1,60 @@
 """Qt-independent session lifecycle, validation, recovery, handoff, and export services."""
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
 import queue
 import shutil
 import stat
+import re
 
 from .config import PAID_PLAN_MODELS, active_api_keys
 from .orchestrator import (
     DiscussionEngine,
     EXTERNAL_CHAIR_AGENTS,
     is_external_participant,
+    is_cli_agent_participant,
+    is_managed_agent,
+    managed_chair_definition,
     validate_external_participant_definition,
 )
 from .plan_options import normalize_plan_options
-from .session_log import build_summary_report, new_session_dir, read_session_state, session_status_label
+from .session_log import (SessionLock, SessionLockError, build_summary_report, extract_application_task, new_session_dir,
+                          read_session_state, sanitize_state_for_export, session_status_label)
+from .storage import atomic_write
+
+
+def load_local_agent_sessions(session_path):
+    path = Path(session_path) / "agent_sessions.local.json"
+    if not path.exists():
+        return {}
+    if _is_link_or_reparse(path):
+        raise ValueError("Yerel ajan oturum dosyası geçersiz.")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Yerel ajan oturum kaydı geçersiz.")
+    return data
+
+
+def save_local_agent_session(session_path, role_session_ref, record):
+    if not isinstance(role_session_ref, str) or not re.fullmatch(r"(?:chair|participant-[1-9][0-9]*)", role_session_ref):
+        raise ValueError("Rol oturum referansı geçersiz.")
+    if not isinstance(record, dict):
+        raise ValueError("Yerel ajan oturum kaydı geçersiz.")
+    path = Path(session_path) / "agent_sessions.local.json"
+    with SessionLock(session_path, filename="agent_sessions.local.lock"):
+        data = load_local_agent_sessions(session_path)
+        local_record = sanitize_state_for_export(record)
+        for field in ("thread_id", "conversation_id"):
+            if field in record:
+                if not isinstance(record[field], str) or not record[field].strip():
+                    raise ValueError("Yerel ajan oturum kimliği geçersiz.")
+                local_record[field] = record[field]
+        data[role_session_ref] = local_record
+        atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2))
+        if os.name != "nt":
+            path.chmod(0o600)
 
 
 @dataclass(frozen=True)
@@ -55,7 +94,7 @@ def validate_participants(personas):
 
 
 def validate_session_routes(cfg, routes):
-    api_routes = [item for item in routes if not is_external_participant(item)]
+    api_routes = [item for item in routes if not is_managed_agent(item)]
     if not api_routes:
         return None
     route = cfg["routing"]
@@ -115,8 +154,10 @@ def validate_summary_retry(engine, cfg):
 def create_discussion_engine(project, personas, rounds, cfg, *, sessions_dir=None, require_plan_approval=True,
                              external_chair=None,
                              **engine_kwargs):
-    if external_chair is not None and (external_chair not in EXTERNAL_CHAIR_AGENTS or not require_plan_approval):
-        raise ValueError("Harici başkan seçimi ve zorunlu plan onayı geçerli olmalı.")
+    if external_chair is not None:
+        external_chair = managed_chair_definition(external_chair)
+        if not require_plan_approval:
+            raise ValueError("Harici başkan seçimi ve zorunlu plan onayı geçerli olmalı.")
     summary_provider = cfg.get("summary_provider")
     summary_model = cfg.get("summary_model")
     session_path = new_session_dir(project, sessions_dir=sessions_dir)
@@ -137,49 +178,68 @@ def create_discussion_engine(project, personas, rounds, cfg, *, sessions_dir=Non
     )
 
 
-def can_resume_session(state, *, allow_external_chair=False, allow_external_participants=False):
+def can_resume_session(state, *, allow_external_chair=False, allow_external_participants=False, allow_cli_agents=False):
     chair = state.get("chair") or {}
     if not isinstance(chair, dict):
         return False
     if chair.get("kind") == "external":
         if not allow_external_chair or chair.get("agent") not in EXTERNAL_CHAIR_AGENTS:
             return False
+    if is_cli_agent_participant(chair) and not allow_cli_agents:
+        return False
     participants = state.get("participants")
     if isinstance(participants, list) and any(is_external_participant(p) for p in participants):
         if not allow_external_participants:
             return False
+    if isinstance(participants, list) and any(is_cli_agent_participant(p) for p in participants) and not allow_cli_agents:
+        return False
     return DiscussionEngine.can_resume_round(state)
 
 
 def prepare_resumed_engine(source, cfg, *, sessions_dir, require_plan_approval=True,
-                           allow_external_chair=False, allow_external_participants=False, **engine_kwargs):
+                           allow_external_chair=False, allow_external_participants=False, allow_cli_agents=False,
+                           **engine_kwargs):
     """Validate and restore an incomplete session into a fresh session directory without mutating the source."""
+    path = _source_session_path(sessions_dir, source)
+    with SessionLock(path, update_metadata=False):
+        state = read_session_state(path)
+        return _prepare_restored_engine(state, source, cfg, sessions_dir=sessions_dir,
+                                        require_plan_approval=require_plan_approval,
+                                        allow_external_chair=allow_external_chair,
+                                        allow_external_participants=allow_external_participants,
+                                        allow_cli_agents=allow_cli_agents, **engine_kwargs)
+
+
+def _prepare_restored_engine(state, source, cfg, *, sessions_dir, require_plan_approval,
+                             allow_external_chair, allow_external_participants, allow_cli_agents, **engine_kwargs):
     root = Path(sessions_dir)
-    state = read_session_state(root / source)
     if not DiscussionEngine.can_resume_round(state):
         raise ValueError("Eksik tur bulunamadı")
     chair = state.get("chair") or {}
     if not isinstance(chair, dict):
         return None, None, ValidationIssue("invalid_chair", "Başkan", "Kayıttaki başkan seçimi geçersiz.")
     external_chair = None
-    if chair.get("kind") == "external":
-        if not allow_external_chair or chair.get("agent") not in EXTERNAL_CHAIR_AGENTS:
+    if is_managed_agent(chair):
+        allowed = allow_cli_agents if is_cli_agent_participant(chair) else allow_external_chair
+        if not allowed or chair.get("agent") not in EXTERNAL_CHAIR_AGENTS:
             return None, None, ValidationIssue(
                 "external_chair", "Harici başkan",
                 "Bu oturumu sürdürmek için harici başkanı destekleyen bağlı bir denetleyici gerekir.",
             )
-        external_chair = chair["agent"]
+        external_chair = managed_chair_definition(chair)
     personas = state["participants"]
     if any(is_external_participant(p) for p in personas) and not allow_external_participants:
         return None, None, ValidationIssue(
             "external_participants", "Harici katılımcı",
             "Bu oturumu sürdürmek için harici katılımcıları destekleyen bağlı bir denetleyici gerekir.",
         )
+    if any(is_cli_agent_participant(p) for p in personas) and not allow_cli_agents:
+        return None, None, ValidationIssue("cli_agents", "CLI ajan", "CLI ajan destekli denetleyici gerekli.")
     summary = {
         "provider": state.get("summary_provider", cfg["summary_provider"]),
         "model": state.get("summary_model", cfg["summary_model"]),
     }
-    api_personas = [p for p in personas if not is_external_participant(p)]
+    api_personas = [p for p in personas if not is_managed_agent(p)]
     pinned_routes = [
         {"provider": entry["provider"], "model": entry["route_model"]}
         for entry in state.get("role_models", {}).values()
@@ -214,7 +274,90 @@ def prepare_resumed_engine(source, cfg, *, sessions_dir, require_plan_approval=T
     )
     engine.restore_round(state, source)
     engine.session_path = new_session_dir(engine.project, sessions_dir=root)
+    engine._source_session = source
+    for role_ref, record in load_local_agent_sessions(root / source).items():
+        if (role_ref == "chair" and engine.external_chair) or role_ref in engine.role_session_refs.values():
+            save_local_agent_session(engine.session_path, role_ref, record)
     return engine, options, None
+
+
+def _source_session_path(sessions_dir, source):
+    if not _is_safe_session_name(source):
+        raise ValueError("Oturum kimliği geçersiz.")
+    path = Path(sessions_dir) / source
+    if not path.is_dir() or _is_link_or_reparse(path):
+        raise ValueError("Oturum bulunamadı.")
+    return path
+
+
+def prepare_revision_engine(source, cfg, *, sessions_dir, revision_note="", participants=None,
+                            require_plan_approval=True, allow_external_chair=False,
+                            allow_external_participants=False, allow_cli_agents=False, **engine_kwargs):
+    path = _source_session_path(sessions_dir, source)
+    with SessionLock(path, update_metadata=False):
+        state = read_session_state(path)
+        if state.get("status") != "completed" or not state.get("summary"):
+            raise ValueError("Revizyon için tamamlanmış bir plan gerekli.")
+        if not isinstance(revision_note, str):
+            raise ValueError("Revizyon notu metin olmalı.")
+        names = [p["name"] for p in state["participants"]]
+        selected = names if participants is None else participants
+        if not isinstance(selected, list) or not selected or any(name not in names for name in selected):
+            raise ValueError("Revizyon katılımcıları geçersiz.")
+        previous_summary = state["summary"]
+        state.update(status="awaiting_plan", summary="")
+        engine, options, issue = _prepare_restored_engine(
+            state, source, cfg, sessions_dir=sessions_dir, require_plan_approval=require_plan_approval,
+            allow_external_chair=allow_external_chair, allow_external_participants=allow_external_participants,
+            allow_cli_agents=allow_cli_agents, **engine_kwargs)
+        if issue:
+            return engine, options, issue
+        engine.resumed_from = None
+        engine.revised_from = source
+        engine.previous_summary = previous_summary
+        engine.plan_version = state.get("plan_version", 1) + 1
+        if revision_note.strip() or participants is not None:
+            if revision_note.strip():
+                engine.submit_user_message(revision_note.strip())
+            engine.rounds += 1
+            engine.round_extensions.append({"round": engine.rounds,
+                "kind": "full" if set(selected) == set(names) else "focused",
+                "participants": [name for name in names if name in selected],
+                "instruction": revision_note.strip()[:400]})
+            engine._restore_stage = None
+            engine.session_status = "running"
+        engine.checkpoint()
+        return engine, options, None
+
+
+def build_coding_handoff(engine_or_state, *, session_id=None, target_agent=None, workspace_path=None):
+    if isinstance(engine_or_state, DiscussionEngine):
+        engine = engine_or_state
+        state = engine.snapshot()
+        state["project"] = sanitize_state_for_export(engine.project, secrets=engine.export_secrets())
+        session_id = session_id or (engine.session_path.name if engine.session_path else None)
+    else:
+        state = sanitize_state_for_export(engine_or_state)
+    if state.get("status") != "completed" or not state.get("summary"):
+        raise ValueError("Devir için tamamlanmış bir plan gerekli.")
+    task = extract_application_task(state["summary"])
+    if not task:
+        raise ValueError("Doğrulanabilir uygulama görevi bulunamadı.")
+    if target_agent is not None and target_agent not in EXTERNAL_CHAIR_AGENTS:
+        raise ValueError("Hedef ajan geçersiz.")
+    if workspace_path is not None and not isinstance(workspace_path, str):
+        raise ValueError("Çalışma alanı metin olmalı.")
+    consensus = {item["id"] for item in state.get("assessments", []) if item.get("consensus")}
+    return sanitize_state_for_export({
+        "session_id": session_id, "target_agent": target_agent, "workspace_path": workspace_path,
+        "application_task": task, "plan_digest": hashlib.sha256(task.encode("utf-8")).hexdigest(),
+        "plan_version": state.get("plan_version", 1),
+        "consensus_decisions": [item for item in state.get("decisions", []) if item["id"] in consensus],
+        "open_issues": [item for item in state.get("issues", []) if item.get("durum") == "AÇIK"],
+        "unanswered_questions": [item for item in state.get("questions", []) if item.get("status") == "open"],
+        "scope": {"project": state.get("project", ""), "discussion_options": state.get("discussion_options", {})},
+        "plan_review_diagnostics": state.get("plan_review_diagnostics", {}),
+    })
 
 
 def _is_safe_session_name(name):
@@ -264,12 +407,14 @@ def list_sessions(sessions_dir):
             "date": date,
             "topic": topic,
             "heading": heading,
-            "resumable": can_resume_session(state, allow_external_chair=True, allow_external_participants=True),
+            "resumable": can_resume_session(state, allow_external_chair=True, allow_external_participants=True,
+                                            allow_cli_agents=True),
         })
     return entries
 
 
-def find_recoverable_session(sessions, *, allow_external_chair=False, allow_external_participants=False):
+def find_recoverable_session(sessions, *, allow_external_chair=False, allow_external_participants=False,
+                             allow_cli_agents=False):
     resumed_sources = set()
     candidates = []
     for item in sessions:
@@ -281,6 +426,7 @@ def find_recoverable_session(sessions, *, allow_external_chair=False, allow_exte
             state,
             allow_external_chair=allow_external_chair,
             allow_external_participants=allow_external_participants,
+            allow_cli_agents=allow_cli_agents,
         ):
             candidates.append((str(state.get("timestamp") or item["name"]), item["name"], item))
     latest = max((entry for entry in candidates if entry[1] not in resumed_sources), default=None, key=lambda e: e[:2])
@@ -314,7 +460,7 @@ def available_handoff_options(engine, catalog_entries, providers):
     entries = list(catalog_entries)
     if engine.routing_config["mode"] == "paid":
         routes = [
-            *[p for p in engine.personas if not is_external_participant(p)],
+            *[p for p in engine.personas if not is_managed_agent(p)],
             *engine.routing_config.get("paid_fallbacks", []),
         ]
         if engine.external_chair is None:
@@ -335,7 +481,7 @@ def output_retry_increases(engine, output_limit, summary_provider, summary_model
         missing = engine.missing_round_roles()
         if missing:
             for persona in engine.personas:
-                if is_external_participant(persona):
+                if is_managed_agent(persona):
                     continue
                 name = persona["name"]
                 if name not in missing:

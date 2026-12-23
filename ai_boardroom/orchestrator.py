@@ -6,6 +6,7 @@ import threading
 import json
 import time
 from collections import Counter, deque
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -15,7 +16,8 @@ from . import api_transport
 logger = logging.getLogger(__name__)
 
 from .session_log import (PLAN_BODY_HEADING, PLAN_REVIEW_HEADING, PLAN_SECTION_TITLE,
-                          question_answers, save_incomplete_report, save_summary_md, save_transcript_json)
+                          question_answers, save_incomplete_report, save_summary_md, save_transcript_json,
+                          sanitize_state_for_export, local_agent_secrets, SessionLock)
 from . import routing
 from .config import (OPENROUTER_MODELS, PAID_PLAN_CRITIC, PAID_PLAN_MODELS, PAID_PLAN_SONNET,
                      PLAN_ASTRA, PLAN_FABLE, PLAN_HAIKU, PLAN_MUSE_EMBER, PLAN_NEON, PLAN_OPUS, PLAN_SOL)
@@ -82,23 +84,40 @@ def is_external_participant(persona):
     return isinstance(persona, dict) and persona.get("kind") == "external"
 
 
+def is_cli_agent_participant(persona):
+    return isinstance(persona, dict) and persona.get("kind") == "cli_agent"
+
+
+def is_managed_agent(entry):
+    return is_external_participant(entry) or is_cli_agent_participant(entry)
+
+
 def validate_external_participant_definition(persona):
     if not isinstance(persona, dict):
         raise ValueError("Katılımcı tanımı geçersiz.")
-    if not is_external_participant(persona):
+    if not is_managed_agent(persona):
         if "kind" in persona and persona.get("kind") != "api":
             raise ValueError("Katılımcı türü geçersiz.")
         return
-    if "provider" in persona and persona.get("provider") is not None:
+    if "provider" in persona and (is_cli_agent_participant(persona) or persona.get("provider") is not None):
         raise ValueError("Harici katılımcı provider alanı içeremez.")
     agent = persona.get("agent")
     if agent not in EXTERNAL_AGENTS:
         raise ValueError("Geçersiz harici katılımcı ajanı.")
     for field, limit in (("model", 160), ("reasoning_effort", 64)):
         value = persona.get(field)
-        if value is not None:
+        if value is not None or is_cli_agent_participant(persona):
             if not isinstance(value, str) or not value.strip() or len(value.strip()) > limit:
                 raise ValueError(f"Harici katılımcı {field} alanı geçersiz.")
+
+
+def managed_chair_definition(value):
+    if isinstance(value, str):
+        value = {"kind": "external", "agent": value}
+    if not is_managed_agent(value) or set(value) - {"kind", "agent", "model", "reasoning_effort"}:
+        raise ValueError("Geçersiz harici başkan.")
+    validate_external_participant_definition(value)
+    return {key: item.strip() for key, item in value.items() if item is not None}
 
 
 class ChairSubmissionError(ValueError):
@@ -163,20 +182,24 @@ class DiscussionEngine:
     def __init__(self, project, personas, rounds, api_keys, pending_user_msgs=None,
                  summary_provider=None, summary_model=None, session_path=None,
                  routing_config=None, catalog_loader=None, pacer=None, request_runner=None, quota_loader=None,
-                 discussion_options=None, require_plan_approval=False, callbacks=None, *, external_chair=None):
-        if external_chair is not None and external_chair not in EXTERNAL_CHAIR_AGENTS:
-            raise ValueError("Geçersiz harici başkan.")
+                 discussion_options=None, require_plan_approval=False, callbacks=None, *, external_chair=None, chair=None):
+        if chair is not None:
+            if is_managed_agent(chair):
+                external_chair = chair
+            else:
+                summary_provider, summary_model = chair["provider"], chair["model"]
+        managed_chair = managed_chair_definition(external_chair) if external_chair is not None else None
         if external_chair is not None and not require_plan_approval:
             raise ValueError("Harici başkan için kullanıcı plan onayı zorunludur.")
         self.project = project
         self.personas = deepcopy(personas)
         for persona in self.personas:
             validate_external_participant_definition(persona)
-            if is_external_participant(persona):
+            if is_managed_agent(persona):
                 for field in ("model", "reasoning_effort"):
                     if persona.get(field) is not None:
                         persona[field] = persona[field].strip()
-        self.has_external_participants = any(is_external_participant(p) for p in self.personas)
+        self.has_external_participants = any(is_managed_agent(p) for p in self.personas)
         self.rounds = rounds
         self.last_full_round = 0
         self.round_extensions = []
@@ -186,18 +209,23 @@ class DiscussionEngine:
         self.api_keys = dict(api_keys)
         self.pending_user_msgs = pending_user_msgs if pending_user_msgs is not None else queue.Queue()
         self.callbacks = callbacks or DiscussionCallbacks()
-        self.external_chair = external_chair
+        self.chair = managed_chair or {"provider": summary_provider, "model": summary_model}
+        self.external_chair = managed_chair["agent"] if managed_chair else None
+        self.role_session_refs = {p["name"]: f"participant-{i}" for i, p in enumerate(self.personas, 1)
+                                  if is_managed_agent(p)}
         self.summary_provider = summary_provider if external_chair is None else None
         self.summary_model = summary_model if external_chair is None else None
         self._chair_request = None
         self._chair_context = None
         self._chair_result = None
+        self._chair_failure = None
         self._chair_callback_error = None
         self._external_chair_record = None
         self._chair_wakeup = threading.Event()
         self._participant_request = None
         self._participant_context = None
         self._participant_committed = None
+        self._participant_failure = None
         self._participant_callback_error = None
         self._external_participant_record = None
         self._participant_wakeup = threading.Event()
@@ -219,6 +247,10 @@ class DiscussionEngine:
         self._pending_handoff = None
         self._retrying_round = False
         self.resumed_from = None
+        self.revised_from = None
+        self.previous_summary = ""
+        self.plan_version = 1
+        self._source_session = None
         self._restore_stage = None
         self.interrupted_stage = None
         self.summary_text = ""
@@ -252,6 +284,7 @@ class DiscussionEngine:
         self.votes = []
         self.meta_warnings = []
         self.api_calls = []
+        self.agent_calls = []
         self.api_errors = []
         self.callback_errors = []
         self._last_call_details = {}
@@ -280,16 +313,23 @@ class DiscussionEngine:
         self._issue_counter = 0
         self._decision_counter = 0
 
+    def export_secrets(self):
+        return (*self.api_keys.values(), *local_agent_secrets(self.session_path))
+
     def snapshot(self):
         with self._lock:
             with self.pending_user_msgs.mutex:
                 pending_ids = [entry["message_id"] for entry in self.pending_user_msgs.queue]
-            return deepcopy({
+            return sanitize_state_for_export({
                 "schema_version": 2, "participants": self.personas,
                 "status": self.session_status, "rounds": self.rounds,
                 "summary_provider": self.summary_provider, "summary_model": self.summary_model,
-                "chair": ({"kind": "external", "agent": self.external_chair} if self.external_chair else
-                          {"provider": self.summary_provider, "model": self.summary_model}),
+                "chair": self.chair if self.external_chair else
+                         {"provider": self.summary_provider, "model": self.summary_model},
+                "role_session_refs": self.role_session_refs,
+                "chair_role_session_ref": "chair" if self.external_chair else None,
+                "revised_from": self.revised_from, "previous_summary": self.previous_summary,
+                "plan_version": self.plan_version,
                 "external_chair": self._external_chair_record,
                 "external_participant": self._external_participant_record,
                 "resumed_from": self.resumed_from,
@@ -315,24 +355,24 @@ class DiscussionEngine:
                 "summary": self.summary_text, "summary_source": self.summary_source,
                 "plan_review_diagnostics": self.plan_review_diagnostics,
                 "last_error": self.last_error,
-                "api_calls": self.api_calls,
+                "api_calls": self.api_calls, "agent_calls": self.agent_calls,
                 "api_errors": self.api_errors,
                 "usage_mode": self.routing_config["mode"],
                 "routing_events": self.routing_events,
                 "catalog_checked_at": self.route_policy.catalog_checked_at,
                 "role_models": self.role_models, "free_quota": self.free_quota,
-            })
+            }, secrets=self.export_secrets())
 
     def export_snapshot(self):
         with self._lock:
-            return {
+            return sanitize_state_for_export({
                 "project": self.project,
                 "transcript": deepcopy(self.transcript),
                 "summary_text": self.summary_text,
                 "summary_source": self.summary_source,
                 "session_status": self.session_status,
                 "state": self.snapshot(),
-            }
+            }, secrets=self.export_secrets())
 
     def is_stopping(self):
         return self._stop_event.is_set()
@@ -475,7 +515,8 @@ class DiscussionEngine:
         with self._lock:
             state = self.snapshot()
             if self.session_path:
-                save_transcript_json(self.session_path, self.project, self.transcript, **state)
+                project, transcript = sanitize_state_for_export([self.project, self.transcript], secrets=self.export_secrets())
+                save_transcript_json(self.session_path, project, transcript, **state)
             return state
 
     def _checkpoint_locked(self):
@@ -561,10 +602,13 @@ class DiscussionEngine:
         chair = state.get("chair") or {}
         if not isinstance(chair, dict):
             return False
-        if state.get("status") == "awaiting_external_chair" and chair.get("kind") != "external":
+        if state.get("status") == "awaiting_external_chair" and not is_managed_agent(chair):
             return False
-        if chair.get("kind") == "external" and chair.get("agent") not in EXTERNAL_CHAIR_AGENTS:
-            return False
+        if is_managed_agent(chair):
+            try:
+                managed_chair_definition(chair)
+            except ValueError:
+                return False
         participants = state.get("participants")
         if not isinstance(participants, list) or not participants:
             return False
@@ -573,7 +617,7 @@ class DiscussionEngine:
                 validate_external_participant_definition(item)
         except ValueError:
             return False
-        has_external = any(is_external_participant(item) for item in participants)
+        has_external = any(is_managed_agent(item) for item in participants)
         if state.get("status") == "awaiting_external_participant" and not has_external:
             return False
         return (state.get("schema_version") == 2 and state.get("status") in
@@ -589,25 +633,22 @@ class DiscussionEngine:
         saved_chair = state.get("chair") or {}
         if not isinstance(saved_chair, dict):
             raise ValueError("Kayıttaki başkan seçimi geçersiz.")
-        saved_agent = None
-        if saved_chair.get("kind") == "external":
-            saved_agent = saved_chair.get("agent")
-            if saved_agent not in EXTERNAL_CHAIR_AGENTS:
-                raise ValueError("Kayıttaki harici başkan geçersiz.")
-        if saved_agent != self.external_chair:
-            raise ValueError("Kayıttaki başkan türü değiştirilerek oturum sürdürülemez.")
-        saved_external = [(p.get("name"), p.get("agent")) for p in state.get("participants", [])
-                          if is_external_participant(p)]
-        current_external = [(p.get("name"), p.get("agent")) for p in self.personas
-                            if is_external_participant(p)]
+        if (is_managed_agent(saved_chair) or self.external_chair) and saved_chair != self.chair:
+            raise ValueError("Kayıttaki başkan kimliği değiştirilerek oturum sürdürülemez.")
+        saved_external = [p for p in state.get("participants", []) if is_managed_agent(p)]
+        current_external = [p for p in self.personas if is_managed_agent(p)]
         if saved_external != current_external:
             raise ValueError("Kayıttaki harici katılımcılar değiştirilerek oturum sürdürülemez.")
         for name in ("transcript", "completed_rounds", "last_full_round", "round_extensions", "round_failures",
                      "model_handoffs", "role_models", "user_instructions", "user_objections", "unresolved_references",
                      "questions", "opinions", "objections", "votes", "meta_warnings", "issues", "decisions",
-                     "api_calls", "api_errors", "routing_events", "plan_format_note", "plan_review_diagnostics"):
+                     "api_calls", "agent_calls", "api_errors", "routing_events", "plan_format_note", "plan_review_diagnostics",
+                     "revised_from", "previous_summary", "plan_version"):
             if name in state:
                 setattr(self, name, deepcopy(state[name]))
+        for call in self.agent_calls:
+            if call["status"] in ("waiting", "submitted"):
+                call.update(status="interrupted", error_code="session_interrupted")
         self._issue_counter = max((int(issue["id"][1:]) for issue in self.issues), default=0)
         self._decision_counter = max((int(decision["id"][1:]) for decision in self.decisions), default=0)
         self._request_sequence = len(self.routing_events)
@@ -627,7 +668,30 @@ class DiscussionEngine:
                                "paused" if old_stage == "paused" else "round_incomplete")
         self._restore_stage = self.session_status
 
-    def run(self):
+    def acquire_session_locks(self):
+        locks = ExitStack()
+        try:
+            if self.session_path and self._source_session:
+                locks.enter_context(SessionLock(self.session_path.parent / self._source_session, update_metadata=False))
+            if self.session_path:
+                locks.enter_context(SessionLock(self.session_path))
+        except BaseException:
+            locks.close()
+            raise
+        return locks
+
+    def run(self, *, session_locks=None):
+        with self._lock:
+            if self._active_operation is not None:
+                raise RuntimeError("Bu tartışma motoru zaten çalışıyor.")
+            if self._run_started:
+                raise RuntimeError("Bu tartışma oturumu zaten çalıştırıldı.")
+            if self.has_pending_events():
+                raise RuntimeError("Bekleyen bildirimlerin teslimi tamamlanmadan tartışma başlatılamaz.")
+        with (session_locks if session_locks is not None else self.acquire_session_locks()):
+            self._run_session()
+
+    def _run_session(self):
         with self._lock:
             if self._active_operation is not None:
                 raise RuntimeError("Bu tartışma motoru zaten çalışıyor.")
@@ -703,7 +767,8 @@ class DiscussionEngine:
                 return
             if self.external_chair is not None:
                 summary, diagnostics = self._await_external_summary()
-                source = f"Harici başkan · {self.external_chair} (bildirilen kaynak)"
+                label = "CLI ajan başkan" if self.chair["kind"] == "cli_agent" else "Harici başkan"
+                source = f"{label} · {self.external_chair} (bildirilen kaynak)"
                 self._save_external_summary(summary, source, diagnostics)
             else:
                 summary, prov, model = self.synthesize(self.summary_provider, self.summary_model)
@@ -744,6 +809,9 @@ class DiscussionEngine:
                         self._external_participant_record["finished_at"] = datetime.now(timezone.utc).isoformat()
                     self._participant_request = self._participant_context = self._participant_committed = None
                     self._participant_wakeup.set()
+                    for call in self.agent_calls:
+                        if call["status"] in ("waiting", "submitted"):
+                            call.update(status=self.session_status, error_code=self.session_status)
                     state = None
                     try:
                         state = self._write_checkpoint()
@@ -823,9 +891,10 @@ class DiscussionEngine:
                     with self._lock:
                         pinned = self.role_models.get(speaker)
                         self.round_failures.append({"round": round_number, "speaker": speaker,
-                                                    "model": pinned["actual_model"] if pinned else persona["model"],
+                                                    "model": pinned["actual_model"] if pinned else (persona.get("model") or persona.get("agent")),
                                                     "reason": str(exc), "recovered_by": None,
                                                     "response_detail": exc.response_detail,
+                                                    **getattr(exc, "agent_failure", {}),
                                                     "handoff_target": handoff["model"] if handoff else None})
                         self._checkpoint_locked()
                     self._flush_events()
@@ -842,7 +911,7 @@ class DiscussionEngine:
         self._retrying_round = False
 
     def _speak(self, persona, context, round_number, handoff=None):
-        if is_external_participant(persona):
+        if is_managed_agent(persona):
             message_id, clean_text = self._await_external_participant(persona, context, round_number)
             context.append(f"[{message_id}] {persona['name']} ({persona['role']}): {clean_text}")
             self._check_stop()
@@ -1022,7 +1091,9 @@ class DiscussionEngine:
             raise
         if self.session_path:
             try:
-                save_summary_md(self.session_path, self.project, self.transcript, summary, source, state=state)
+                exported = self.export_snapshot()
+                save_summary_md(self.session_path, exported["project"], exported["transcript"],
+                                exported["summary_text"], exported["summary_source"], state=state)
             except OSError:
                 self._enqueue_event("on_status", "Plan oturum kaydına yazıldı. Markdown dosyası oluşturulamadı.")
         self._enqueue_event("on_state_changed", state)
@@ -1032,6 +1103,8 @@ class DiscussionEngine:
             self._check_stop()
             previous_record = dict(self._external_chair_record)
             previous_diagnostics = self.plan_review_diagnostics
+            previous_call = dict(self.agent_calls[-1])
+            self.agent_calls[-1].update(status="completed", error_code=None)
             self._external_chair_record.update(status="completed", finished_at=datetime.now(timezone.utc).isoformat())
             self.plan_review_diagnostics = diagnostics
             try:
@@ -1039,10 +1112,22 @@ class DiscussionEngine:
             except Exception:
                 self._external_chair_record = previous_record
                 self.plan_review_diagnostics = previous_diagnostics
+                self.agent_calls[-1] = previous_call
                 raise
         self._flush_events()
 
     def generate_summary_only(self, provider=None, model=None):
+        with self._lock:
+            if self.external_chair is not None:
+                raise RuntimeError("Harici başkan oturumunda API özeti yenilenemez.")
+            if self._active_operation is not None:
+                raise RuntimeError("Motor başka bir işlem yürütürken özet yenilenemez.")
+            if self.has_pending_events():
+                raise RuntimeError("Bekleyen bildirimlerin teslimi tamamlanmadan özet yenilenemez.")
+        with self.acquire_session_locks():
+            return self._generate_summary_only(provider, model)
+
+    def _generate_summary_only(self, provider=None, model=None):
         with self._lock:
             if self.external_chair is not None:
                 raise RuntimeError("Harici başkan oturumunda API özeti yenilenemez.")
@@ -1685,8 +1770,8 @@ class DiscussionEngine:
         event_start = len(self.routing_events)
         error_start = len(self.api_errors)
         self._route_event("plan", candidates=candidates,
-                          automatic_fallback=not pinned and self.routing_config.get("automatic_fallback", True),
-                          catalog_fallback=not pinned and self.routing_config.get("mode") == "free" and self.routing_config.get("free_catalog_fallback", True))
+                          automatic_fallback=not pinned and self.routing_config.get("automatic_fallback", False),
+                          catalog_fallback=not pinned and self.routing_config.get("mode") == "free" and self.routing_config.get("free_catalog_fallback", False))
         if missing_primary and not pinned:
             self._route_event("skipped", provider=provider, model=model, reason="not_in_catalog")
         for previous in history_skips:
@@ -1844,6 +1929,8 @@ class DiscussionEngine:
             handoff_previous_model=handoff_previous_model,
             meta_only_retry=meta_only_retry,
         )
+        if self.previous_summary:
+            prompt += "\n\nÖnceki plan (revizyon kaynağı):\n" + self.previous_summary
         return sys_prompt, prompt, offered_objection_ids, offered_user_question_ids
 
     def call_llm(self, persona, round_context, current_round, handoff=None):
@@ -1910,6 +1997,8 @@ class DiscussionEngine:
             has_warnings=bool(self.meta_warnings or self.unresolved_references),
             records_json=records,
         )
+        if self.previous_summary:
+            prompt += "\n\nÖnceki plan (revizyon kaynağı):\n" + self.previous_summary
         return SummaryContext(
             prompt=prompt,
             evidence=evidence,
@@ -1970,9 +2059,14 @@ class DiscussionEngine:
         prompt = (context.prompt + "\n\nHarici başkan olarak mevcut konuşma bağlamını kullanabilirsin. "
                   "Kurul ve kullanıcı kayıtlarıyla çelişen bağlamı sessizce uygulama; çelişkiyi açıkça "
                   "kullanıcının kararına bırak. Yalnız uygulama görevi ve plan kontrolünü döndür.")
+        prompt = sanitize_state_for_export(prompt, secrets=self.export_secrets())
         request = {
             "chair_request_id": "chair-" + uuid4().hex,
             "agent": self.external_chair,
+            "kind": self.chair["kind"],
+            "declared_model": self.chair.get("model"),
+            "declared_reasoning_effort": self.chair.get("reasoning_effort"),
+            "role_session_ref": "chair",
             "prompt": prompt,
             "prompt_digest": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
             "requested_at": datetime.now(timezone.utc).isoformat(),
@@ -1986,11 +2080,13 @@ class DiscussionEngine:
             self._chair_request = request
             self._chair_context = context
             self._chair_result = None
+            self._chair_failure = None
             self._chair_callback_error = None
             self._chair_wakeup.clear()
             self._external_chair_record = {key: value for key, value in request.items() if key != "prompt"}
             self._external_chair_record["status"] = "waiting"
             self.session_status = "awaiting_external_chair"
+            self._record_agent_call(request, "chair", "summary")
             self._checkpoint_locked()
             self._enqueue_event("on_chair_requested", deepcopy(request))
         self._flush_events()
@@ -1999,14 +2095,16 @@ class DiscussionEngine:
             self._check_stop()
             if self._chair_callback_error:
                 raise CallbackError("on_chair_requested", self._chair_callback_error)
+            if self._chair_failure:
+                raise SummaryFailed(self._chair_failure["message"])
             return self._chair_result
 
     def pending_chair_request(self):
         with self._lock:
             if (self.session_status != "awaiting_external_chair" or self._stop_event.is_set()
-                    or self._chair_callback_error):
+                    or self._chair_callback_error or self._chair_failure):
                 return None
-            return deepcopy(self._chair_request)
+            return sanitize_state_for_export(self._chair_request, secrets=self.export_secrets())
 
     def status_snapshot(self):
         with self._lock:
@@ -2014,9 +2112,9 @@ class DiscussionEngine:
 
     def _pending_participant_request_locked(self):
         if (self.session_status != "awaiting_external_participant" or self._stop_event.is_set()
-                or self._participant_callback_error or not self._participant_request):
+                or self._participant_callback_error or self._participant_failure or not self._participant_request):
             return None
-        return deepcopy(self._participant_request)
+        return sanitize_state_for_export(self._participant_request, secrets=self.export_secrets())
 
     def controller_snapshot(self):
         with self._lock:
@@ -2030,6 +2128,7 @@ class DiscussionEngine:
         sys_prompt, prompt, offered_objections, offered_questions = self._prepare_turn_prompts(
             persona, round_context, current_round
         )
+        sys_prompt, prompt = sanitize_state_for_export([sys_prompt, prompt], secrets=self.export_secrets())
         digest_payload = json.dumps([sys_prompt, prompt], ensure_ascii=False).encode("utf-8")
         request = {
             "participant_request_id": "part-" + uuid4().hex,
@@ -2037,6 +2136,8 @@ class DiscussionEngine:
             "speaker": persona["name"],
             "role": persona["role"],
             "agent": persona["agent"],
+            "kind": persona["kind"],
+            "role_session_ref": self.role_session_refs[persona["name"]],
             "declared_model": persona.get("model"),
             "declared_reasoning_effort": persona.get("reasoning_effort"),
             "system_prompt": sys_prompt,
@@ -2059,6 +2160,7 @@ class DiscussionEngine:
             self._participant_request = request
             self._participant_context = context
             self._participant_committed = None
+            self._participant_failure = None
             self._participant_callback_error = None
             self._participant_wakeup.clear()
             self._external_participant_record = {
@@ -2066,6 +2168,7 @@ class DiscussionEngine:
             }
             self._external_participant_record["status"] = "waiting"
             self.session_status = "awaiting_external_participant"
+            self._record_agent_call(request, persona["name"], f"Tur {current_round} / {persona['name']}")
             self._checkpoint_locked()
             self._enqueue_event("on_participant_requested", deepcopy(request))
         self._flush_events()
@@ -2078,11 +2181,18 @@ class DiscussionEngine:
             self._check_stop()
             if self._participant_callback_error:
                 raise CallbackError("on_participant_requested", self._participant_callback_error)
+            if self._participant_failure:
+                failure = self._participant_failure
+                self._participant_request = self._participant_context = None
+                self.session_status = "running"
+                error = RoleResponseUnavailable(failure["message"], failure["error_code"])
+                error.agent_failure = {"error_code": failure["error_code"], "retryable": failure["retryable"]}
+                raise error
             raise RuntimeError("Harici katılımcı yanıtı alınamadı.")
 
     def _validate_participant_submission_locked(self, participant_request_id, prompt_digest):
         if (self.session_status != "awaiting_external_participant" or self._stop_event.is_set()
-                or self._participant_callback_error or not self._participant_request or not self._participant_context):
+                or self._participant_callback_error or self._participant_failure or not self._participant_request or not self._participant_context):
             raise ParticipantSubmissionError("invalid_state", "Harici katılımcı yanıtı beklenmiyor.")
         request = self._participant_request
         if request["participant_request_id"] != participant_request_id:
@@ -2123,7 +2233,7 @@ class DiscussionEngine:
         rollback_attrs = (
             "transcript", "issues", "decisions", "questions", "opinions", "objections", "votes",
             "user_objections", "unresolved_references", "meta_warnings", "round_failures",
-            "_issue_counter", "_decision_counter", "_external_participant_record", "session_status",
+            "_issue_counter", "_decision_counter", "_external_participant_record", "session_status", "agent_calls",
         )
         with self._lock:
             self._validate_participant_submission_locked(participant_request_id, prompt_digest)
@@ -2176,7 +2286,8 @@ class DiscussionEngine:
                     "round": round_number,
                     "text": clean_text,
                     "message_id": message_id,
-                    "participant_kind": "external",
+                    "participant_kind": request["kind"],
+                    "role_session_ref": request["role_session_ref"],
                     "agent": request["agent"],
                     "model": resolved_model,
                     "reasoning_effort": resolved_effort,
@@ -2194,6 +2305,8 @@ class DiscussionEngine:
                     reasoning_effort_source=effort_source,
                     message_id=message_id,
                 )
+                self.agent_calls[-1].update(status="completed", error_code=None, model=resolved_model,
+                                            reasoning_effort=resolved_effort)
                 self.session_status = "running"
                 state = self._write_checkpoint()
             except Exception:
@@ -2214,7 +2327,7 @@ class DiscussionEngine:
 
     def _validate_chair_submission_locked(self, chair_request_id, prompt_digest):
         if (self.session_status != "awaiting_external_chair" or self._stop_event.is_set()
-                or self._chair_callback_error or not self._chair_request):
+                or self._chair_callback_error or self._chair_failure or not self._chair_request):
             raise ChairSubmissionError("invalid_state", "Harici başkan yanıtı beklenmiyor.")
         request = self._chair_request
         if request["chair_request_id"] != chair_request_id:
@@ -2222,10 +2335,22 @@ class DiscussionEngine:
         if prompt_digest is not None and prompt_digest != request["prompt_digest"]:
             raise ChairSubmissionError("invalid_chair_request", "Harici başkan isteğinin özeti uyuşmuyor.")
 
-    def submit_chair_plan(self, chair_request_id, text, *, prompt_digest=None):
+    def submit_chair_plan(self, chair_request_id, text, *, prompt_digest=None, model=None, reasoning_effort=None):
         with self._lock:
             self._validate_chair_submission_locked(chair_request_id, prompt_digest)
             context = self._chair_context
+            request = self._chair_request
+            try:
+                model = self._clean_optional_identity(model, "model", 160)
+                reasoning_effort = self._clean_optional_identity(reasoning_effort, "reasoning_effort", 64)
+            except ParticipantSubmissionError as exc:
+                raise ChairSubmissionError(exc.code, str(exc)) from None
+            for field, submitted in (("model", model), ("reasoning_effort", reasoning_effort)):
+                declared = request.get("declared_" + field)
+                if declared is not None and submitted is not None and declared != submitted:
+                    raise ChairSubmissionError("identity_mismatch", f"Teslim edilen {field} başkan kimliğiyle uyuşmuyor.")
+            resolved_model = model or request.get("declared_model")
+            resolved_effort = reasoning_effort or request.get("declared_reasoning_effort")
         if not isinstance(text, str) or not text.strip():
             raise ChairSubmissionError("invalid_plan", "Harici başkan planı boş olamaz.")
         try:
@@ -2235,15 +2360,54 @@ class DiscussionEngine:
         with self._lock:
             self._validate_chair_submission_locked(chair_request_id, prompt_digest)
             previous_record = dict(self._external_chair_record)
-            self._external_chair_record.update(status="submitted", submitted_at=datetime.now(timezone.utc).isoformat())
+            previous_call = dict(self.agent_calls[-1])
+            self._external_chair_record.update(status="submitted", submitted_at=datetime.now(timezone.utc).isoformat(),
+                                               model=resolved_model, reasoning_effort=resolved_effort,
+                                               model_source="reported" if model is not None else "declared" if resolved_model else None,
+                                               reasoning_effort_source="reported" if reasoning_effort is not None else "declared" if resolved_effort else None)
+            self.agent_calls[-1].update(status="submitted", model=resolved_model, reasoning_effort=resolved_effort)
             self.session_status = "summarizing"
             try:
                 self._checkpoint_locked()
             except Exception:
                 self._external_chair_record = previous_record
+                self.agent_calls[-1] = previous_call
                 self.session_status = "awaiting_external_chair"
                 raise ChairSubmissionError("save_failed", "Harici başkan teslimi kaydedilemedi.") from None
             self._chair_result = result
             self._chair_wakeup.set()
         self._flush_events()
+        return True
+
+    def _record_agent_call(self, request, speaker, purpose):
+        self.agent_calls.append({
+            "kind": request["kind"], "agent": request["agent"], "speaker": speaker,
+            "purpose": purpose, "model": request.get("declared_model"),
+            "reasoning_effort": request.get("declared_reasoning_effort"),
+            "role_session_ref": request["role_session_ref"], "status": "waiting", "error_code": None,
+        })
+
+    def fail_participant_request(self, participant_request_id, code, message, *, prompt_digest=None, retryable=True):
+        with self._lock:
+            self._validate_participant_submission_locked(participant_request_id, prompt_digest)
+            if not isinstance(code, str) or not code.strip() or not isinstance(message, str) or not message.strip() or not isinstance(retryable, bool):
+                raise ParticipantSubmissionError("invalid_params", "Ajan hata teslimi geçersiz.")
+            failure = sanitize_state_for_export({"error_code": code, "message": message, "retryable": bool(retryable)},
+                                                secrets=self.export_secrets())
+            self._participant_failure = failure
+            self._external_participant_record.update(status="failed", finished_at=datetime.now(timezone.utc).isoformat(), **failure)
+            self.agent_calls[-1].update(status="failed", error_code=failure["error_code"])
+            self._participant_wakeup.set()
+        return True
+
+    def fail_chair_request(self, chair_request_id, code, message, *, prompt_digest=None):
+        with self._lock:
+            self._validate_chair_submission_locked(chair_request_id, prompt_digest)
+            if not isinstance(code, str) or not code.strip() or not isinstance(message, str) or not message.strip():
+                raise ChairSubmissionError("invalid_params", "Başkan hata teslimi geçersiz.")
+            failure = sanitize_state_for_export({"error_code": code, "message": message}, secrets=self.export_secrets())
+            self._chair_failure = failure
+            self._external_chair_record.update(status="failed", finished_at=datetime.now(timezone.utc).isoformat(), **failure)
+            self.agent_calls[-1].update(status="failed", error_code=failure["error_code"])
+            self._chair_wakeup.set()
         return True

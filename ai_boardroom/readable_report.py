@@ -12,6 +12,8 @@ from .session_log import (
     cancellation_details,
     external_chair_notice,
     external_participants_notice,
+    sanitize_state_for_export,
+    local_agent_secrets,
     question_answers,
     session_status_label,
 )
@@ -143,9 +145,10 @@ def _participant_labels(state: dict[str, Any]) -> list[str]:
     for item in state.get("participants") or []:
         if isinstance(item, dict):
             name = item.get("name") or item.get("role") or ""
-            if item.get("kind") == "external":
+            if item.get("kind") in ("external", "cli_agent"):
                 bits = [part for part in (item.get("agent"), item.get("model"), item.get("reasoning_effort")) if part]
-                detail = f"Harici: {' · '.join(bits)}" if bits else "Harici"
+                label = "CLI ajan" if item.get("kind") == "cli_agent" else "Harici"
+                detail = f"{label}: {' · '.join(bits)}" if bits else label
                 if name:
                     result.append(f"{name} ({detail})")
             else:
@@ -159,6 +162,7 @@ def _participant_labels(state: dict[str, Any]) -> list[str]:
 
 def build_readable_bundle(state: dict[str, Any]) -> dict[str, Any]:
     """Oturum durum sözlüğünü okunabilir raporun yapısal veri paketine çevirir."""
+    state = sanitize_state_for_export(state)
     decisions = state.get("decisions") or []
     assessments = state.get("assessments") or []
     decision_map = {str(d.get("id") or ""): d for d in decisions if isinstance(d, dict) and d.get("id")}
@@ -395,6 +399,7 @@ def build_readable_bundle(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_readable_markdown(state: dict[str, Any]) -> str:
+    state = sanitize_state_for_export(state)
     """Oturum durumundan insan gözüne uygun, sadeleştirilmiş Markdown raporu üretir."""
     b = build_readable_bundle(state)
     c = b["counts"]
@@ -617,6 +622,7 @@ def _plan_md_to_html(plan_md: str) -> str:
 
 
 def build_readable_html(state: dict[str, Any]) -> str:
+    state = sanitize_state_for_export(state)
     """Tarayıcıda açılabilen ve PDF olarak yazdırılabilen tek dosyalık okunabilir HTML raporu üretir."""
     e = html_lib.escape
     b = build_readable_bundle(state)
@@ -919,7 +925,7 @@ def load_session_state(session_path: Path) -> dict[str, Any] | None:
         data = json.loads(transcript_file.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    return data if isinstance(data, dict) else None
+    return sanitize_state_for_export(data, secrets=local_agent_secrets(session_path)) if isinstance(data, dict) else None
 
 
 def write_readable_html(session_path: Path, state: dict[str, Any]) -> Path:

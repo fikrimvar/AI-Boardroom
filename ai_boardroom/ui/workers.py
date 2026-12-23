@@ -1,7 +1,53 @@
-"""Thin QThread adapters bridging DiscussionEngine callbacks to PyQt6 signals."""
+"""Thin QThread adapters bridging DiscussionEngine callbacks and AgentBridge to PyQt6 signals."""
+import inspect
+import threading
+
 from PyQt6.QtCore import QThread, pyqtSignal
 
+from ..agent_catalog import SUPPORTED_CLI_AGENTS, discover_agent_catalog
+from ..agent_transport import AgentCancelled
 from ..orchestrator import DiscussionCallbacks, DiscussionEngine, SummaryFailed
+
+
+class AgentCatalogWorker(QThread):
+    """Discover live Codex and Antigravity CLI catalogs without blocking the Qt UI."""
+
+    result = pyqtSignal(dict)
+    error = pyqtSignal(str)
+
+    def __init__(self, discoverer=discover_agent_catalog, parent=None):
+        super().__init__(parent)
+        self._discoverer = discoverer
+        self._cancel_event = threading.Event()
+
+    def cancel(self):
+        self._cancel_event.set()
+
+    def run(self):
+        try:
+            catalogs = {}
+            supports_cancel = False
+            try:
+                sig = inspect.signature(self._discoverer)
+                supports_cancel = "cancel_event" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                )
+            except (TypeError, ValueError):
+                pass
+            for agent in SUPPORTED_CLI_AGENTS:
+                if self._cancel_event.is_set():
+                    return
+                if supports_cancel:
+                    catalogs[agent] = self._discoverer(agent, cancel_event=self._cancel_event)
+                else:
+                    catalogs[agent] = self._discoverer(agent)
+            if not self._cancel_event.is_set():
+                self.result.emit(catalogs)
+        except AgentCancelled:
+            return
+        except Exception as exc:
+            if not self._cancel_event.is_set():
+                self.error.emit(f"CLI ajan kataloğu yenilenemedi ({type(exc).__name__}).")
 
 
 class DiscussionWorker(QThread):
@@ -13,12 +59,28 @@ class DiscussionWorker(QThread):
     session_ended = pyqtSignal(str)
     state_changed = pyqtSignal(dict)
     routing_event = pyqtSignal(dict)
+    participant_requested = pyqtSignal(dict)
+    chair_requested = pyqtSignal(dict)
 
     can_resume_round = staticmethod(DiscussionEngine.can_resume_round)
 
-    def __init__(self, *args, engine=None, **kwargs):
+    def __init__(self, *args, engine=None, agent_bridge=None, **kwargs):
         super().__init__()
         self.engine = engine if engine is not None else DiscussionEngine(*args, **kwargs)
+        self.agent_bridge = agent_bridge
+        if self.agent_bridge is not None and self.agent_bridge._on_activity is None:
+            self.agent_bridge._on_activity = self.routing_event.emit
+
+        def on_participant_requested(payload):
+            self.participant_requested.emit(payload)
+            if self.agent_bridge is not None:
+                self.agent_bridge.handle_participant_request(self.engine, payload)
+
+        def on_chair_requested(payload):
+            self.chair_requested.emit(payload)
+            if self.agent_bridge is not None:
+                self.agent_bridge.handle_chair_request(self.engine, payload)
+
         self.engine.set_callbacks(DiscussionCallbacks(
             on_message=self.message_ready.emit,
             on_status=self.status.emit,
@@ -28,10 +90,16 @@ class DiscussionWorker(QThread):
             on_session_ended=self.session_ended.emit,
             on_state_changed=self.state_changed.emit,
             on_routing_event=self.routing_event.emit,
+            on_participant_requested=on_participant_requested,
+            on_chair_requested=on_chair_requested,
         ))
 
     def run(self):
-        self.engine.run()
+        try:
+            self.engine.run()
+        finally:
+            if self.agent_bridge is not None:
+                self.agent_bridge.cancel()
 
     @property
     def session_path(self):
@@ -92,6 +160,8 @@ class DiscussionWorker(QThread):
         return self.engine.request_handoff(speaker, entry)
 
     def stop(self):
+        if self.agent_bridge is not None:
+            self.agent_bridge.request_cancel()
         return self.engine.stop()
 
     def save_summary_result(self, summary, source):

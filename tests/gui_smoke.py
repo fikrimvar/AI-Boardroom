@@ -59,7 +59,8 @@ def main():
                 answer += "\nYANIT: Q2 | Yerel SQLite kullanılabilir."
             return answer
         orchestrator.DiscussionEngine._raw_call = demo_call
-        cfg["routing"].update(free_fallbacks=[], max_fallbacks=0, free_catalog_fallback=True, free_max_fallbacks=0)
+        cfg["routing"].update(free_fallbacks=[], max_fallbacks=0, automatic_fallback=True,
+                              free_catalog_fallback=True, free_max_fallbacks=0)
         errors = []
         QMessageBox.information = lambda *args: QMessageBox.StandardButton.Ok
         QMessageBox.critical = lambda *args: errors.append("UI error")

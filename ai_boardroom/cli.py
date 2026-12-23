@@ -10,6 +10,7 @@ import sys
 import threading
 
 from . import config
+from .agent_bridge import AgentBridge
 from .cli_session import CliSession, CommandError
 
 
@@ -185,10 +186,12 @@ def _command_input(jsonl):
                 os.dup2(stream.fileno(), stdin.fileno())
 
 
-def _serve(*, jsonl, stream, input_stream, config_loader, sessions_dir, engine_kwargs):
+def _serve(*, jsonl, stream, input_stream, config_loader, sessions_dir, engine_kwargs, agent_bridge=None):
     output = MessageOutput(stream, jsonl)
+    bridge = AgentBridge() if agent_bridge is None else agent_bridge
     session = CliSession(output.send, config_loader=config_loader,
-                         sessions_dir=sessions_dir, engine_kwargs=engine_kwargs)
+                         sessions_dir=sessions_dir, engine_kwargs=engine_kwargs,
+                         agent_bridge=bridge)
     seen_ids = set()
     terminal_number = 0
     exit_code = 0

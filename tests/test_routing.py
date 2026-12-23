@@ -35,7 +35,7 @@ class RoutingTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.clock = [1000.0]
         self.pacer = RequestPacer(clock=lambda: self.clock[0])
-        self.cfg = {"mode": "free", "free_interval_seconds": 6, "max_retries": 0,
+        self.cfg = {"mode": "free", "automatic_fallback": True, "free_interval_seconds": 6, "max_retries": 0,
                     "free_fallbacks": ["b:free", "paid"], "backoff_seconds": 10,
                     "free_catalog_fallback": False, "free_retry_same_model": True}
         self.worker = self.make_worker()
@@ -332,7 +332,7 @@ class RoutingTests(unittest.TestCase):
             self.assertNotIn("media", {m["id"] for m in merged_models(cached_catalog(), [media])})
 
     def test_paid_openrouter_models_must_be_in_chat_catalog(self):
-        policy = RoutePolicy({"mode": "paid", "paid_enabled": True, "paid_fallbacks": [
+        policy = RoutePolicy({"mode": "paid", "paid_enabled": True, "automatic_fallback": True, "paid_fallbacks": [
             {"provider": "openrouter", "model": "media"},
             {"provider": "openrouter", "model": "paid"},
         ]}, catalog_loader=catalog)

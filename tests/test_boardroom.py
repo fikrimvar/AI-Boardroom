@@ -425,6 +425,7 @@ class BoardroomTests(unittest.TestCase):
         self.assertFalse((self.path / "ozet.md").exists())
 
     def test_summary_fallback(self):
+        self.worker.routing_config["automatic_fallback"] = True
         self.worker.completed_rounds = self.worker.rounds
         self.worker.api_keys = {"openai": "fake-key", "gemini": "fake-key"}
         self.worker.routing_config["paid_fallbacks"] = [{"provider": "openai", "model": "fake"}]

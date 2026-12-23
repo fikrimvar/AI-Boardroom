@@ -211,7 +211,7 @@ class RoutePolicy:
                     raise PolicyError("Seçilen model ücretsiz katalogda doğrulanmadı; çağrı engellendi.")
                 primary = None  # Removed/unknown ID: do not call it; try verified free alternatives only.
             fallback = [{"provider": "openrouter", "model": mid} for mid in self.config["free_fallbacks"] if mid in allowed]
-            if self.config.get("free_catalog_fallback", True):
+            if self.config.get("free_catalog_fallback", False):
                 fallback.extend({"provider": "openrouter", "model": mid} for mid in sorted(allowed))
         elif mode == "paid":
             if not self.config.get("paid_enabled"):

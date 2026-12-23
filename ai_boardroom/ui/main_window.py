@@ -1,26 +1,34 @@
 from copy import deepcopy
+import json
+import os
 from pathlib import Path
+import re
+import subprocess
 
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QDesktopServices, QIcon
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QTextBrowser, QPushButton, QComboBox, QMessageBox, QTabWidget,
-    QFileDialog, QFrame
+    QFileDialog, QFrame, QInputDialog, QDialog,
 )
 
+from ..agent_bridge import AgentBridge
+from ..agent_catalog import AgentCatalogError, find_agent_executable, validate_agent_selection
+from ..agent_transport import sanitized_agent_env
 from ..config import load_config, save_config, SESSIONS_DIR, active_api_keys, PAID_PLAN_MODELS
-from .workers import DiscussionWorker, SummaryWorker
+from ..orchestrator import is_cli_agent_participant
+from .workers import AgentCatalogWorker, DiscussionWorker, SummaryWorker
 from ..session_log import (build_summary_report, build_tracking_html,
                           build_api_html, extract_application_task, extract_plan_review)
-from ..session_service import (available_handoff_options, create_discussion_engine,
-                              output_retry_increases, prepare_resumed_engine, render_session_export,
-                              validate_participants, validate_project, validate_session_routes,
-                              validate_summary_retry)
+from ..session_service import (available_handoff_options, build_coding_handoff, create_discussion_engine,
+                              output_retry_increases, prepare_resumed_engine, prepare_revision_engine,
+                              render_session_export, validate_participants, validate_project,
+                              validate_session_routes, validate_summary_retry)
 from ..readable_report import load_session_state
 from ..routing import DEFAULT_ROUTING
 from .boardroom_ui import BoardroomPanel, EXAMPLE_PROJECT
-from .summary_ui import SummaryPanel
+from .summary_ui import CodingHandoffDialog, SummaryPanel
 from .history_ui import HistoryPanel
 from .settings_ui import PROVIDER_OPTIONS, SettingsPanel
 from .model_ui import ModelLibrary
@@ -47,6 +55,10 @@ class MainWindow(QMainWindow):
         self.paid_plan_only = bool(self.cfg["routing"].get("paid_plan_only"))
         self.worker = None
         self.summary_worker = None
+        self.agent_catalog_worker = None
+        self._agent_bridge_factory = lambda: AgentBridge()
+        self._coding_handoff_launcher = self._default_coding_handoff_launcher
+        self._cleanup_blocked_bridge = False
         self._discussion_active = False
         self._summary_active = False
         self.session_dir = None
@@ -182,7 +194,10 @@ class MainWindow(QMainWindow):
         can_retry_summary = bool(
             starting and worker
             and worker.completed_rounds == worker.rounds
-            and mode in ("completed", "summary_failed")
+            and (
+                (getattr(worker, "external_chair", None) is None and mode in ("completed", "summary_failed"))
+                or (is_cli_agent_participant(getattr(worker, "chair", None)) and mode == "summary_failed")
+            )
         )
         show_output = self.paid_plan_only and (starting or paused)
 
@@ -213,7 +228,12 @@ class MainWindow(QMainWindow):
         if self.tabs.currentWidget() is not self.boardroom_tab:
             return
         roster = [row.to_dict() for row in self.settings_panel.persona_rows]
-        moderator = self.settings_panel.summary_model_input.text().strip() or "Model seçilmedi"
+        chair = self.settings_panel.chair_config()
+        if chair.get("kind") == "cli_agent":
+            effort = f" ({chair['reasoning_effort']})" if chair.get("reasoning_effort") else ""
+            moderator = f"{chair['agent'].capitalize()} CLI · {chair.get('model') or 'Model seçilmedi'}{effort}"
+        else:
+            moderator = chair.get("model") or "Model seçilmedi"
         self.boardroom_panel.update_roster_preview(roster, self.settings_panel.rounds_spin.value(), moderator)
 
     def setup_boardroom_tab(self):
@@ -243,6 +263,9 @@ class MainWindow(QMainWindow):
         )
         self.plan_tab = self.summary_panel
         self.summary_panel.retry_summary_requested.connect(self.on_retry_summary)
+        self.summary_panel.save_plan_requested.connect(self.on_save_plan)
+        self.summary_panel.revise_plan_requested.connect(self.on_revise_plan)
+        self.summary_panel.handoff_to_agent_requested.connect(self.on_handoff_to_coding_agent)
         index = self.tabs.addTab(self.summary_panel, "Uygulama Planı")
         self.tabs.setTabToolTip(index, "Uygulama planını ve tamamlanan oturumun tam raporunu inceleyin.")
 
@@ -318,7 +341,27 @@ class MainWindow(QMainWindow):
         self.settings_panel.paid_plan_activated.connect(self._on_paid_plan_activated)
         self.settings_panel.discussion_options_loaded.connect(self.show_discussion_options)
         self.settings_panel.catalog_sync_requested.connect(self._sync_catalog_if_ready)
+        self.settings_panel.refresh_cli_agents_requested.connect(self.refresh_cli_agents)
         self.tabs.addTab(self.settings_panel, "Ayarlar")
+
+    def refresh_cli_agents(self):
+        if self.agent_catalog_worker and self.agent_catalog_worker.isRunning():
+            return
+        self.settings_panel.cli_status_label.setText("Yerel Codex ve Antigravity CLI katalogları sorgulanıyor…")
+        self.settings_panel.refresh_cli_btn.setEnabled(False)
+        worker = AgentCatalogWorker(parent=self)
+        self.agent_catalog_worker = worker
+        worker.result.connect(self.settings_panel.set_agent_catalogs)
+        worker.error.connect(self.settings_panel.cli_status_label.setText)
+
+        def _cleanup_worker(w=worker):
+            self.settings_panel.refresh_cli_btn.setEnabled(True)
+            if self.agent_catalog_worker is w:
+                self.agent_catalog_worker = None
+            w.deleteLater()
+
+        worker.finished.connect(_cleanup_worker)
+        worker.start()
 
     def _sync_catalog_if_ready(self):
         if hasattr(self, "model_library"):
@@ -375,17 +418,79 @@ class MainWindow(QMainWindow):
         if issue.open_settings:
             self.open_details_tab(self.settings_tab)
 
+    def _needs_agent_bridge(self, personas, chair):
+        return any(is_cli_agent_participant(p) for p in personas) or is_cli_agent_participant(chair)
+
+    def _check_bridge_ready_for_new_session(self):
+        bridge = getattr(self.worker, "agent_bridge", None)
+        if bridge is not None:
+            if bridge.is_cleanup_blocked():
+                self._cleanup_blocked_bridge = True
+            elif bridge.is_busy():
+                QMessageBox.warning(
+                    self,
+                    "Ajan süreci kapanıyor",
+                    "Önceki CLI ajan süreci henüz tamamen kapanmadı. Lütfen kapanmasını bekleyin.",
+                )
+                return False
+        if self._cleanup_blocked_bridge:
+            QMessageBox.critical(
+                self,
+                "Ajan temizlik kilidi",
+                "Önceki CLI ajan süreç ağacının kapandığı doğrulanamadığı için yeni oturum engellendi. "
+                "Lütfen uygulamayı yeniden başlatın.",
+            )
+            return False
+        return True
+
+    def _validate_cli_agents(self, personas, chair):
+        cli_roles = [p for p in personas if is_cli_agent_participant(p)]
+        if is_cli_agent_participant(chair):
+            cli_roles.append(chair)
+        if not cli_roles:
+            return True
+        if not self._check_bridge_ready_for_new_session():
+            return False
+        missing_cached = [r["agent"] for r in cli_roles if self.settings_panel.agent_catalogs.get(r["agent"]) is None]
+        if missing_cached and self.agent_catalog_worker and self.agent_catalog_worker.isRunning():
+            QMessageBox.information(
+                self,
+                "CLI kataloğu taranıyor",
+                "Yerel CLI ajan katalog taraması sürüyor. Tarama tamamlandığında tekrar deneyin.",
+            )
+            return False
+        bridge = self._agent_bridge_factory()
+        for role in cli_roles:
+            agent = role["agent"]
+            cached = self.settings_panel.agent_catalogs.get(agent)
+            try:
+                info = validate_agent_selection(
+                    agent, role.get("model", ""), role.get("reasoning_effort", ""),
+                    catalog=cached, discoverer=bridge._discoverer,
+                )
+            except AgentCatalogError as exc:
+                QMessageBox.warning(self, "Abonelik CLI doğrulaması", str(exc))
+                self.open_details_tab(self.settings_tab)
+                return False
+            if cached is None:
+                self.settings_panel.set_agent_catalogs({**self.settings_panel.agent_catalogs, agent: info})
+        return True
+
     def resume_saved_session(self, source):
         if not source or self._busy():
             return
         try:
             self.collect_settings()
             engine, options, issue = prepare_resumed_engine(source, self.cfg, sessions_dir=SESSIONS_DIR,
-                                                            require_plan_approval=True)
+                                                            require_plan_approval=True, allow_cli_agents=True)
             if issue is not None:
                 self._show_validation_issue(issue)
                 return
-            worker = DiscussionWorker(engine=engine)
+            chair = engine.snapshot().get("chair") or {}
+            if not self._validate_cli_agents(engine.personas, chair):
+                return
+            bridge = self._agent_bridge_factory() if self._needs_agent_bridge(engine.personas, chair) else None
+            worker = DiscussionWorker(engine=engine, agent_bridge=bridge)
         except (OSError, ValueError, TypeError, KeyError):
             QMessageBox.warning(self, "Oturum kaydı", "Yarım oturum geçerli bir çalışma kaydı olarak açılamadı.")
             return
@@ -445,7 +550,7 @@ class MainWindow(QMainWindow):
             self.on_stop()
 
     def on_start(self):
-        if self._busy():
+        if self._busy() or not self._check_bridge_ready_for_new_session():
             return
         project = self.boardroom_panel.project_input.toPlainText().strip()
         if issue := validate_project(project):
@@ -456,13 +561,138 @@ class MainWindow(QMainWindow):
         if issue := validate_participants(personas):
             self._show_validation_issue(issue)
             return
-        self.collect_settings()
-        summary = {"provider": self.cfg["summary_provider"], "model": self.cfg["summary_model"]}
-        if not self.check_session_routes([*personas, summary]) or not self.on_save_settings(show_message=False):
+        chair = self.settings_panel.chair_config()
+        if not self._validate_cli_agents(personas, chair):
             return
+        self.collect_settings()
+        if not self.check_session_routes([*personas, chair]) or not self.on_save_settings(show_message=False):
+            return
+        external_chair = chair if is_cli_agent_participant(chair) else None
         engine = create_discussion_engine(project, personas, self.settings_panel.rounds_spin.value(), self.cfg,
-                                          sessions_dir=SESSIONS_DIR, require_plan_approval=True)
-        self.launch_discussion(DiscussionWorker(engine=engine))
+                                          sessions_dir=SESSIONS_DIR, require_plan_approval=True,
+                                          external_chair=external_chair)
+        bridge = self._agent_bridge_factory() if self._needs_agent_bridge(personas, chair) else None
+        self.launch_discussion(DiscussionWorker(engine=engine, agent_bridge=bridge))
+
+    def on_save_plan(self):
+        if not self.worker:
+            return
+        self.on_export_transcript()
+
+    def on_revise_plan(self):
+        if self._busy() or not self._check_bridge_ready_for_new_session() or not self.worker or not self.session_dir:
+            return
+        if self.worker.session_status != "completed":
+            QMessageBox.information(self, "Plan revizyonu", "Revizyon için tamamlanmış bir plan gerekli.")
+            return
+        note, accepted = QInputDialog.getMultiLineText(
+            self,
+            "Planı Revize Et",
+            "Revizyon notunuzu veya düzeltilmesini istediğiniz maddeleri yazın:",
+        )
+        if not accepted:
+            return
+        try:
+            self.collect_settings()
+            engine, options, issue = prepare_revision_engine(
+                self.session_dir.name,
+                self.cfg,
+                sessions_dir=SESSIONS_DIR,
+                revision_note=note.strip(),
+                require_plan_approval=True,
+                allow_cli_agents=True,
+            )
+            if issue is not None:
+                self._show_validation_issue(issue)
+                return
+            chair = engine.snapshot().get("chair") or {}
+            if not self._validate_cli_agents(engine.personas, chair):
+                return
+            bridge = self._agent_bridge_factory() if self._needs_agent_bridge(engine.personas, chair) else None
+            worker = DiscussionWorker(engine=engine, agent_bridge=bridge)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            QMessageBox.warning(self, "Plan revizyonu", f"Revizyon oturumu başlatılamadı: {exc}")
+            return
+        self.boardroom_panel.project_input.setPlainText(worker.project)
+        self.show_discussion_options(options)
+        self.launch_discussion(worker)
+
+    def on_handoff_to_coding_agent(self):
+        if self._busy() or not self.worker:
+            return
+        try:
+            handoff = build_coding_handoff(self.worker.engine)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Kodlama ajanına devir", str(exc))
+            return
+        dialog = CodingHandoffDialog(
+            handoff,
+            agent_catalogs=self.settings_panel.agent_catalogs,
+            default_workspace=str(Path.cwd()),
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        selection = dialog.selection()
+        if not selection.get("confirmed_by_user"):
+            return
+        try:
+            self._coding_handoff_launcher(handoff, selection)
+        except Exception as exc:
+            QMessageBox.critical(self, "Kodlama devri başarısız", f"Kodlama ajanı başlatılamadı: {exc}")
+            return
+        self.summary_panel.plan_status_label.setText(
+            f"Plan (v{handoff['plan_version']}, {handoff['plan_digest'][:12]}…) açık onayınızla "
+            f"{selection['agent'].capitalize()} kodlama ajanına devredildi."
+        )
+
+    def _default_coding_handoff_launcher(self, handoff, selection):
+        agent = selection["agent"]
+        if agent not in ("codex", "antigravity"):
+            raise ValueError("Geçersiz kodlama ajanı.")
+        model = str(selection.get("model") or "").strip()
+        effort = str(selection.get("reasoning_effort") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.:/+-]{1,160}", model) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", effort):
+            raise ValueError("Model veya düşünme seviyesi geçersiz karakter içeriyor.")
+        workspace = Path(selection["workspace_path"]).resolve()
+        if not workspace.is_dir():
+            raise ValueError("Seçilen hedef çalışma klasörü bulunamadı.")
+        executable = find_agent_executable(agent)
+        if not executable:
+            raise ValueError(f"{agent.capitalize()} CLI bulunamadı.")
+        handoff_file = ((self.session_dir or workspace) / f"coding_handoff_v{handoff['plan_version']}.md").resolve()
+        # Reject control characters and Windows cmd.exe metacharacters on paths passed to CLI/batch shims.
+        unsafe_path_re = re.compile(r'[\x00-\x1f&|^<>%!`";]')
+        if unsafe_path_re.search(str(workspace)) or unsafe_path_re.search(str(handoff_file)):
+            raise ValueError("Çalışma veya devir dosya yolu güvenli olmayan kabuk karakterleri içeriyor.")
+        handoff_file.write_text(
+            f"# Onaylı Uygulama Planı (v{handoff['plan_version']} · {handoff['plan_digest']})\n\n"
+            f"{handoff['application_task']}\n",
+            encoding="utf-8",
+        )
+        # Keep CLI argument single-line and short (Windows .cmd 8KB/shell metacharacter safe).
+        short_prompt = (
+            f"Onayli uygulama planini (v{handoff['plan_version']}, ozet {handoff['plan_digest'][:12]}) "
+            f"su dosyadan okuyup hedef calisma alaninda uygula: {handoff_file}"
+        )
+        if agent == "codex":
+            cmd = [
+                executable, "--model", model,
+                "-c", f"model_reasoning_effort={json.dumps(effort)}",
+                "-c", 'model_provider="openai"',
+                "-C", str(workspace),
+                short_prompt,
+            ]
+        else:
+            cmd = [
+                executable, "--model", model,
+                "--effort", effort,
+                "--prompt-interactive", short_prompt,
+            ]
+        popen_kwargs = {"cwd": str(workspace), "env": sanitized_agent_env()}
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+        subprocess.Popen(cmd, **popen_kwargs)
 
     def check_session_routes(self, routes):
         if issue := validate_session_routes(self.cfg, routes):
@@ -647,10 +877,12 @@ class MainWindow(QMainWindow):
                 self.update_classroom_controls()
 
     def _busy(self):
+        bridge = getattr(self.worker, "agent_bridge", None)
         return bool(
             self._discussion_active
             or self._summary_active
             or (self.worker and self.worker.isRunning())
+            or (bridge is not None and bridge.is_busy())
             or (self.summary_worker and self.summary_worker.isRunning())
         )
 
@@ -744,9 +976,14 @@ class MainWindow(QMainWindow):
         self.cancel_decision_btn.setEnabled(False)
         panel.project_input.setReadOnly(False)
         self.history_panel.delete_history_btn.setEnabled(True)
+        bridge = getattr(self.worker, "agent_bridge", None)
+        if bridge is not None and bridge.is_cleanup_blocked():
+            self._cleanup_blocked_bridge = True
         self.summary_panel.retry_summary_btn.setEnabled(bool(self.worker and
-            self.worker.completed_rounds == self.worker.rounds and
-            self.worker.session_status in ("completed", "summary_failed")))
+            self.worker.completed_rounds == self.worker.rounds and (
+                (getattr(self.worker, "external_chair", None) is None and self.worker.session_status in ("completed", "summary_failed"))
+                or (is_cli_agent_participant(getattr(self.worker, "chair", None)) and self.worker.session_status == "summary_failed")
+            )))
         labels = {"stopped": "Durduruldu — eksik oturum; mesajlar korundu.",
                   "review_required": "Son müdahale değerlendirilmedi; nihai rapor üretilmedi.",
                   "summary_failed": "Turlar tamamlandı; nihai rapor oluşturulamadı.",
@@ -768,6 +1005,13 @@ class MainWindow(QMainWindow):
 
     def on_retry_summary(self):
         if self._busy() or not self.worker:
+            return
+        if (
+            is_cli_agent_participant(getattr(self.worker, "chair", None))
+            and self.worker.session_status == "summary_failed"
+            and self.session_dir is not None
+        ):
+            self.resume_saved_session(self.session_dir.name)
             return
         panel = self.boardroom_panel
         self.collect_settings()
@@ -844,6 +1088,11 @@ class MainWindow(QMainWindow):
             event.ignore()
             self.account_panel.timer.stop()
             QTimer.singleShot(250, self.close)
+            return
+        if self.agent_catalog_worker and self.agent_catalog_worker.isRunning():
+            self.agent_catalog_worker.cancel()
+            event.ignore()
+            QTimer.singleShot(200, self.close)
             return
         if self.model_library.worker and self.model_library.worker.isRunning():
             if self._busy():

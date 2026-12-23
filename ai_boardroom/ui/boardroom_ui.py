@@ -289,9 +289,14 @@ class BoardroomPanel(QWidget):
     def update_roster_preview(self, roster, rounds, moderator):
         names = " · ".join(persona["name"] for persona in roster)
         self.roster_preview.setText(f"{rounds} tur · {names}  |  Başkan · {moderator}")
-        self.roster_preview.setToolTip("\n".join(
-            f"{persona['name']} · {persona['model']}" for persona in roster
-        ))
+        tips = []
+        for persona in roster:
+            if persona.get("kind") == "cli_agent":
+                effort = f" ({persona.get('reasoning_effort')})" if persona.get("reasoning_effort") else ""
+                tips.append(f"{persona['name']} · {persona.get('agent', '').capitalize()} CLI / {persona.get('model', '')}{effort}")
+            else:
+                tips.append(f"{persona['name']} · {persona.get('model', '')}")
+        self.roster_preview.setToolTip("\n".join(tips))
 
     def set_output_controls_location(self, in_setup):
         if in_setup and self.setup_options.indexOf(self.output_controls) == -1:
@@ -337,8 +342,17 @@ class BoardroomPanel(QWidget):
             if entry["speaker"] in idx_map:
                 color = COLORS[idx_map[entry["speaker"]] % len(COLORS)]
             if entry.get("model"):
-                prov_label = PROVIDER_LABELS.get(entry.get("provider", ""), entry.get("provider", ""))
-                model_txt = f" <span style='color:#496174'>· {html.escape(prov_label)} / {html.escape(entry['model'])}</span>"
+                if entry.get("participant_kind") in ("cli_agent", "external") or entry.get("agent"):
+                    agent_label = str(entry.get("agent") or "Ajan").capitalize()
+                    kind_tag = "CLI" if entry.get("participant_kind") == "cli_agent" else "Harici"
+                    effort_txt = f" ({entry['reasoning_effort']})" if entry.get("reasoning_effort") else ""
+                    model_txt = (
+                        f" <span style='color:#496174'>· {html.escape(agent_label)} ({kind_tag}) / "
+                        f"{html.escape(entry['model'])}{html.escape(effort_txt)}</span>"
+                    )
+                else:
+                    prov_label = PROVIDER_LABELS.get(entry.get("provider", ""), entry.get("provider", ""))
+                    model_txt = f" <span style='color:#496174'>· {html.escape(prov_label)} / {html.escape(entry['model'])}</span>"
 
         references = " · ".join(entry[key] for key in ("message_id", "user_question_id", "user_objection_id") if entry.get(key))
         header = f"<b style='color:{color}'>{html.escape(entry['speaker'])}</b>{model_txt}"

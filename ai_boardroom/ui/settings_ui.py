@@ -13,6 +13,11 @@ from ..config import (OPENROUTER_MODELS, PAID_PLAN_MODERATOR, PAID_PLAN_MODELS,
 from .model_ui import ModelPicker
 
 PROVIDER_OPTIONS = ["anthropic", "openai", "gemini", "groq", "openrouter"]
+AGENT_SOURCE_OPTIONS = [
+    ("API Sağlayıcı", "api"),
+    ("Codex (Abonelik CLI)", "codex"),
+    ("Antigravity (Abonelik CLI)", "antigravity"),
+]
 PROVIDER_LABELS = {
     "anthropic": "Anthropic (Claude)",
     "openai": "OpenAI (GPT)",
@@ -55,9 +60,11 @@ class PersonaRow(QFrame):
         self.remove_cb = remove_cb
         self.up_cb = up_cb
         self.down_cb = down_cb
+        self._agent_catalogs = {}
 
         layout = QFormLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
+        self.form_layout = layout
 
         self.template_combo = QComboBox()
         self.template_combo.addItems(list(PERSONA_TEMPLATES.keys()))
@@ -72,6 +79,14 @@ class PersonaRow(QFrame):
             "Bu alan hem katılımcının kimliğini hem de cevap uzunluğunu/tonunu belirler.\n"
             "Örnek: 'Kısa ve öz cevap ver, 3 cümleyi geçme.'"
         )
+
+        self.source_combo = QComboBox()
+        for label, value in AGENT_SOURCE_OPTIONS:
+            self.source_combo.addItem(label, value)
+        initial_source = persona.get("agent") if persona.get("kind") == "cli_agent" else "api"
+        src_idx = self.source_combo.findData(initial_source)
+        self.source_combo.setCurrentIndex(src_idx if src_idx >= 0 else 0)
+
         self.provider_combo = QComboBox()
         for p in PROVIDER_OPTIONS:
             self.provider_combo.addItem(PROVIDER_LABELS[p], p)
@@ -81,6 +96,17 @@ class PersonaRow(QFrame):
         self.provider_combo.currentIndexChanged.connect(
             lambda: configure_model_suggestions(self.model_input, self.provider_combo.currentData()))
         configure_model_suggestions(self.model_input, self.provider_combo.currentData())
+
+        self.agent_model_combo = QComboBox()
+        self.agent_model_combo.setEditable(True)
+        if persona.get("kind") == "cli_agent" and persona.get("model"):
+            self.agent_model_combo.addItem(persona["model"])
+            self.agent_model_combo.setCurrentText(persona["model"])
+        self.agent_effort_combo = QComboBox()
+        self.agent_effort_combo.setEditable(True)
+        if persona.get("kind") == "cli_agent" and persona.get("reasoning_effort"):
+            self.agent_effort_combo.addItem(persona["reasoning_effort"])
+            self.agent_effort_combo.setCurrentText(persona["reasoning_effort"])
 
         header_layout = QHBoxLayout()
         self.name_label = QLabel("● Katılımcı")
@@ -105,12 +131,86 @@ class PersonaRow(QFrame):
         layout.addRow("Rol şablonu:", self.template_combo)
         layout.addRow("İsim:", self.name_input)
         layout.addRow("Rol/Bakış Açısı:", self.role_input)
+        layout.addRow("Yürütme kaynağı:", self.source_combo)
         layout.addRow("Sağlayıcı:", self.provider_combo)
-        model_row = QHBoxLayout()
+        self.api_model_widget = QWidget()
+        model_row = QHBoxLayout(self.api_model_widget)
+        model_row.setContentsMargins(0, 0, 0, 0)
         model_row.addWidget(self.model_input)
         self.pick_model_btn = QPushButton("Model Seç")
         model_row.addWidget(self.pick_model_btn)
-        layout.addRow("Model:", model_row)
+        layout.addRow("Model:", self.api_model_widget)
+        layout.addRow("CLI Model:", self.agent_model_combo)
+        layout.addRow("Düşünme seviyesi:", self.agent_effort_combo)
+
+        self.source_combo.currentIndexChanged.connect(self._on_source_changed)
+        self.agent_model_combo.currentTextChanged.connect(self._sync_efforts_for_model)
+        self._on_source_changed()
+
+    def set_agent_catalogs(self, catalogs):
+        self._agent_catalogs = dict(catalogs or {})
+        self._populate_agent_choices()
+
+    def _populate_agent_choices(self):
+        source = self.source_combo.currentData()
+        if source == "api":
+            return
+        catalog = self._agent_catalogs.get(source) or {}
+        options = catalog.get("options") or []
+        if not options:
+            return
+        prev_model = self.agent_model_combo.currentText().strip()
+        prev_effort = self.agent_effort_combo.currentText().strip()
+        models = list(dict.fromkeys(opt["model"] for opt in options if opt.get("model")))
+        self.agent_model_combo.blockSignals(True)
+        self.agent_model_combo.clear()
+        for m in models:
+            self.agent_model_combo.addItem(m)
+        if prev_model:
+            if prev_model in models:
+                self.agent_model_combo.setCurrentText(prev_model)
+            else:
+                self.agent_model_combo.setCurrentIndex(-1)
+                self.agent_model_combo.setEditText(prev_model)
+        self.agent_model_combo.blockSignals(False)
+        self._sync_efforts_for_model(preferred_effort=prev_effort)
+
+    def _sync_efforts_for_model(self, _text=None, *, preferred_effort=None):
+        source = self.source_combo.currentData()
+        if source == "api":
+            return
+        catalog = self._agent_catalogs.get(source) or {}
+        options = catalog.get("options") or []
+        if not options:
+            return
+        selected_model = self.agent_model_combo.currentText().strip()
+        efforts = list(dict.fromkeys(
+            opt["effort"] for opt in options
+            if opt.get("effort") and (not selected_model or opt.get("model") == selected_model)
+        ))
+        if not efforts:
+            efforts = list(dict.fromkeys(opt["effort"] for opt in options if opt.get("effort")))
+        current = preferred_effort if preferred_effort is not None else self.agent_effort_combo.currentText().strip()
+        self.agent_effort_combo.blockSignals(True)
+        self.agent_effort_combo.clear()
+        for eff in efforts:
+            self.agent_effort_combo.addItem(eff)
+        if current:
+            if current in efforts:
+                self.agent_effort_combo.setCurrentText(current)
+            else:
+                self.agent_effort_combo.setCurrentIndex(-1)
+                self.agent_effort_combo.setEditText(current)
+        self.agent_effort_combo.blockSignals(False)
+
+    def _on_source_changed(self):
+        is_cli = self.source_combo.currentData() != "api"
+        self.form_layout.setRowVisible(self.provider_combo, not is_cli)
+        self.form_layout.setRowVisible(self.api_model_widget, not is_cli)
+        self.form_layout.setRowVisible(self.agent_model_combo, is_cli)
+        self.form_layout.setRowVisible(self.agent_effort_combo, is_cli)
+        if is_cli:
+            self._populate_agent_choices()
 
     def on_template_changed(self):
         tmpl = self.template_combo.currentText()
@@ -119,6 +219,16 @@ class PersonaRow(QFrame):
             self.role_input.setText(PERSONA_TEMPLATES[tmpl]["role"])
 
     def to_dict(self):
+        source = self.source_combo.currentData()
+        if source != "api":
+            return {
+                "name": self.name_input.text().strip() or "İsimsiz",
+                "role": self.role_input.text().strip(),
+                "kind": "cli_agent",
+                "agent": source,
+                "model": self.agent_model_combo.currentText().strip(),
+                "reasoning_effort": self.agent_effort_combo.currentText().strip(),
+            }
         return {
             "name": self.name_input.text().strip() or "İsimsiz",
             "role": self.role_input.text().strip(),
@@ -135,6 +245,7 @@ class SettingsPanel(QWidget):
     paid_plan_activated = pyqtSignal()
     discussion_options_loaded = pyqtSignal(dict)
     catalog_sync_requested = pyqtSignal()
+    refresh_cli_agents_requested = pyqtSignal()
 
     def __init__(self, cfg, *, is_busy, catalog_entries_getter, collect_all_cb, parent=None):
         super().__init__(parent)
@@ -143,6 +254,7 @@ class SettingsPanel(QWidget):
         self._catalog_entries_getter = catalog_entries_getter
         self._collect_all_cb = collect_all_cb
         self.paid_plan_only = bool(cfg["routing"].get("paid_plan_only"))
+        self.agent_catalogs = {}
 
         main_layout = QVBoxLayout(self)
 
@@ -335,6 +447,28 @@ class SettingsPanel(QWidget):
 
         self.summary_group = QGroupBox("Başkan (Moderatör)")
         summary_form = QFormLayout(self.summary_group)
+        self.summary_form = summary_form
+
+        cli_bar = QHBoxLayout()
+        self.refresh_cli_btn = QPushButton("CLI Ajanlarını Yenile (Codex / Antigravity)")
+        self.refresh_cli_btn.setToolTip("Yerel Codex ve Antigravity CLI oturumunu, salt okunur sınırını ve güncel model/düşünme listesini sorgular.")
+        self.refresh_cli_btn.clicked.connect(self.refresh_cli_agents_requested.emit)
+        self.cli_status_label = QLabel("Abonelik CLI kataloğu henüz yenilenmedi.")
+        self.cli_status_label.setObjectName("quiet")
+        self.cli_status_label.setWordWrap(True)
+        cli_bar.addWidget(self.refresh_cli_btn)
+        cli_bar.addWidget(self.cli_status_label, 1)
+        summary_form.addRow("Abonelik CLI:", cli_bar)
+
+        saved_chair = self.cfg.get("chair") if isinstance(self.cfg.get("chair"), dict) else {}
+        self.summary_source_combo = QComboBox()
+        for label, value in AGENT_SOURCE_OPTIONS:
+            self.summary_source_combo.addItem(label, value)
+        chair_source = saved_chair.get("agent") if saved_chair.get("kind") == "cli_agent" else "api"
+        c_idx = self.summary_source_combo.findData(chair_source)
+        self.summary_source_combo.setCurrentIndex(c_idx if c_idx >= 0 else 0)
+        summary_form.addRow("Başkan kaynağı:", self.summary_source_combo)
+
         self.summary_provider_combo = QComboBox()
         for p in PROVIDER_OPTIONS:
             self.summary_provider_combo.addItem(PROVIDER_LABELS[p], p)
@@ -347,13 +481,31 @@ class SettingsPanel(QWidget):
             lambda: configure_model_suggestions(self.summary_model_input, self.summary_provider_combo.currentData()))
         configure_model_suggestions(self.summary_model_input, self.summary_provider_combo.currentData())
         summary_form.addRow("Sağlayıcı:", self.summary_provider_combo)
-        summary_model_row = QHBoxLayout()
+        self.summary_api_model_widget = QWidget()
+        summary_model_row = QHBoxLayout(self.summary_api_model_widget)
+        summary_model_row.setContentsMargins(0, 0, 0, 0)
         summary_model_row.addWidget(self.summary_model_input)
         self.summary_pick = QPushButton("Başkan Modelini Seç")
         self.summary_pick.setToolTip("Planı Hazırla seçildiğinde nihai görevi yazacak modeli seçin.")
         self.summary_pick.clicked.connect(self.pick_summary_model)
         summary_model_row.addWidget(self.summary_pick)
-        summary_form.addRow("Model:", summary_model_row)
+        summary_form.addRow("Model:", self.summary_api_model_widget)
+
+        self.summary_agent_model_combo = QComboBox()
+        self.summary_agent_model_combo.setEditable(True)
+        if saved_chair.get("kind") == "cli_agent" and saved_chair.get("model"):
+            self.summary_agent_model_combo.addItem(saved_chair["model"])
+            self.summary_agent_model_combo.setCurrentText(saved_chair["model"])
+        self.summary_agent_effort_combo = QComboBox()
+        self.summary_agent_effort_combo.setEditable(True)
+        if saved_chair.get("kind") == "cli_agent" and saved_chair.get("reasoning_effort"):
+            self.summary_agent_effort_combo.addItem(saved_chair["reasoning_effort"])
+            self.summary_agent_effort_combo.setCurrentText(saved_chair["reasoning_effort"])
+        summary_form.addRow("Başkan CLI Modeli:", self.summary_agent_model_combo)
+        summary_form.addRow("Başkan Düşünme Seviyesi:", self.summary_agent_effort_combo)
+        self.summary_source_combo.currentIndexChanged.connect(self._on_summary_source_changed)
+        self.summary_agent_model_combo.currentTextChanged.connect(self._sync_summary_efforts)
+        self._on_summary_source_changed()
         self.chair_shortcuts = QWidget()
         chair_shortcut_row = QHBoxLayout(self.chair_shortcuts)
         chair_shortcut_row.setContentsMargins(0, 0, 0, 0)
@@ -410,22 +562,124 @@ class SettingsPanel(QWidget):
         self.summary_provider_combo.currentIndexChanged.connect(self.readiness_changed.emit)
         self.allow_paid_check.toggled.connect(self.readiness_changed.emit)
 
+    def _on_summary_source_changed(self):
+        is_cli = self.summary_source_combo.currentData() != "api"
+        self.summary_form.setRowVisible(self.summary_provider_combo, not is_cli)
+        self.summary_form.setRowVisible(self.summary_api_model_widget, not is_cli)
+        self.summary_form.setRowVisible(self.summary_agent_model_combo, is_cli)
+        self.summary_form.setRowVisible(self.summary_agent_effort_combo, is_cli)
+        if is_cli:
+            self._populate_summary_agent_choices()
+        self.readiness_changed.emit()
+
+    def _populate_summary_agent_choices(self):
+        source = self.summary_source_combo.currentData()
+        if source == "api":
+            return
+        catalog = self.agent_catalogs.get(source) or {}
+        options = catalog.get("options") or []
+        if not options:
+            return
+        prev_model = self.summary_agent_model_combo.currentText().strip()
+        prev_effort = self.summary_agent_effort_combo.currentText().strip()
+        models = list(dict.fromkeys(opt["model"] for opt in options if opt.get("model")))
+        self.summary_agent_model_combo.blockSignals(True)
+        self.summary_agent_model_combo.clear()
+        for m in models:
+            self.summary_agent_model_combo.addItem(m)
+        if prev_model:
+            if prev_model in models:
+                self.summary_agent_model_combo.setCurrentText(prev_model)
+            else:
+                self.summary_agent_model_combo.setCurrentIndex(-1)
+                self.summary_agent_model_combo.setEditText(prev_model)
+        self.summary_agent_model_combo.blockSignals(False)
+        self._sync_summary_efforts(preferred_effort=prev_effort)
+
+    def _sync_summary_efforts(self, _text=None, *, preferred_effort=None):
+        source = self.summary_source_combo.currentData()
+        if source == "api":
+            return
+        catalog = self.agent_catalogs.get(source) or {}
+        options = catalog.get("options") or []
+        if not options:
+            return
+        selected_model = self.summary_agent_model_combo.currentText().strip()
+        efforts = list(dict.fromkeys(
+            opt["effort"] for opt in options
+            if opt.get("effort") and (not selected_model or opt.get("model") == selected_model)
+        ))
+        if not efforts:
+            efforts = list(dict.fromkeys(opt["effort"] for opt in options if opt.get("effort")))
+        current = preferred_effort if preferred_effort is not None else self.summary_agent_effort_combo.currentText().strip()
+        self.summary_agent_effort_combo.blockSignals(True)
+        self.summary_agent_effort_combo.clear()
+        for eff in efforts:
+            self.summary_agent_effort_combo.addItem(eff)
+        if current:
+            if current in efforts:
+                self.summary_agent_effort_combo.setCurrentText(current)
+            else:
+                self.summary_agent_effort_combo.setCurrentIndex(-1)
+                self.summary_agent_effort_combo.setEditText(current)
+        self.summary_agent_effort_combo.blockSignals(False)
+
+    def set_agent_catalogs(self, catalogs):
+        self.agent_catalogs = dict(catalogs or {})
+        parts = []
+        for agent in ("codex", "antigravity"):
+            info = self.agent_catalogs.get(agent)
+            if not info:
+                continue
+            if info.get("available") and info.get("authenticated") and info.get("readonly_supported"):
+                parts.append(f"{agent.capitalize()}: hazır ({len(info.get('options') or [])} seçenek)")
+            else:
+                parts.append(f"{agent.capitalize()}: {info.get('error') or info.get('readonly_reason') or 'hazır değil'}")
+        if parts:
+            self.cli_status_label.setText(" · ".join(parts))
+        self._populate_summary_agent_choices()
+        for row in self.persona_rows:
+            row.set_agent_catalogs(self.agent_catalogs)
+        self.readiness_changed.emit()
+
+    def chair_config(self):
+        source = self.summary_source_combo.currentData()
+        if source != "api":
+            return {
+                "kind": "cli_agent",
+                "agent": source,
+                "model": self.summary_agent_model_combo.currentText().strip(),
+                "reasoning_effort": self.summary_agent_effort_combo.currentText().strip(),
+            }
+        return {
+            "provider": self.summary_provider_combo.currentData(),
+            "model": self.summary_model_input.text().strip(),
+        }
+
     def openrouter_key(self, mode):
         return (self.key_inputs["openrouter"] if mode == "free" else self.paid_key_inputs["openrouter"]).text().strip()
 
     def readiness_text(self):
         free = self.usage_mode_combo.currentData() == "free"
-        providers = {row.provider_combo.currentData() for row in self.persona_rows}
-        providers.add(self.summary_provider_combo.currentData())
+        api_providers = {row.provider_combo.currentData() for row in self.persona_rows if row.source_combo.currentData() == "api"}
+        cli_agents = {row.source_combo.currentData() for row in self.persona_rows if row.source_combo.currentData() != "api"}
+        if self.summary_source_combo.currentData() == "api":
+            api_providers.add(self.summary_provider_combo.currentData())
+        else:
+            cli_agents.add(self.summary_source_combo.currentData())
+        if not api_providers and cli_agents:
+            return f"Abonelik CLI ({', '.join(sorted(a.capitalize() for a in cli_agents))}) · API anahtarı gerekmez"
         if free:
-            readiness = ("Rolleri OpenRouter’a ayarlayın" if providers != {"openrouter"}
+            readiness = ("Rolleri OpenRouter’a ayarlayın" if api_providers != {"openrouter"}
                          else "Anahtar girildi" if self.key_inputs["openrouter"].text().strip() else "Anahtar gerekli")
             label = "Ücretsiz OpenRouter"
         else:
             readiness = ("Ücret izni gerekli" if not self.allow_paid_check.isChecked()
-                         else "Anahtar gerekli" if any(not self.paid_key_inputs[p].text().strip() for p in providers)
+                         else "Anahtar gerekli" if any(not self.paid_key_inputs[p].text().strip() for p in api_providers)
                          else "Anahtar girildi")
             label = "Ücretli OpenRouter" if self.paid_plan_only else "Ücretli / diğer API"
+        if cli_agents:
+            label += " + CLI"
         return f"{label} · {readiness}"
 
     def on_usage_mode_changed(self):
@@ -510,8 +764,10 @@ class SettingsPanel(QWidget):
     def apply_free_preset(self):
         self.usage_mode_combo.setCurrentIndex(0)
         for index, row in enumerate(self.persona_rows):
+            row.source_combo.setCurrentIndex(0)
             row.provider_combo.setCurrentIndex(PROVIDER_OPTIONS.index("openrouter"))
             row.model_input.setText(OPENROUTER_MODELS[index % len(OPENROUTER_MODELS)])
+        self.summary_source_combo.setCurrentIndex(0)
         self.summary_provider_combo.setCurrentIndex(PROVIDER_OPTIONS.index("openrouter"))
         self.summary_model_input.setText(OPENROUTER_MODELS[0])
 
@@ -568,6 +824,7 @@ class SettingsPanel(QWidget):
 
     def load_plan_roster(self):
         self.rounds_spin.setValue(self.cfg["rounds"])
+        self.summary_source_combo.setCurrentIndex(0)
         self.summary_model_input.setText(self.cfg["summary_model"])
         for row in self.persona_rows:
             self.persona_layout.removeWidget(row)
@@ -601,6 +858,11 @@ class SettingsPanel(QWidget):
         cfg["discussion_options"] = dict(discussion_options)
         cfg["summary_provider"] = self.summary_provider_combo.currentData()
         cfg["summary_model"] = self.summary_model_input.text().strip()
+        chair = self.chair_config()
+        if chair.get("kind") == "cli_agent":
+            cfg["chair"] = chair
+        else:
+            cfg.pop("chair", None)
         cfg["personas"] = [row.to_dict() for row in self.persona_rows]
 
     def show_sorting_info(self):
@@ -619,8 +881,11 @@ class SettingsPanel(QWidget):
             persona_data = {"name": "Yeni Katılımcı", "role": "", "provider": "openrouter", "model": default_model}
         color = COLORS[len(self.persona_rows) % len(COLORS)]
         row = PersonaRow(persona_data, color, self.remove_persona_row, self.move_persona_up, self.move_persona_down)
+        if self.agent_catalogs:
+            row.set_agent_catalogs(self.agent_catalogs)
         row.pick_model_btn.clicked.connect(lambda: self.pick_persona_model(row))
         row.provider_combo.currentIndexChanged.connect(self.readiness_changed.emit)
+        row.source_combo.currentIndexChanged.connect(self.readiness_changed.emit)
         self.persona_rows.append(row)
         self.persona_layout.addWidget(row)
         self.update_row_buttons()

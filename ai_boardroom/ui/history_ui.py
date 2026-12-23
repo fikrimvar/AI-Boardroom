@@ -168,7 +168,7 @@ class HistoryPanel(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, entry["name"])
             self.history_list.addItem(item)
         if offer_recovery:
-            self.recovery_candidate_changed.emit(find_recoverable_session(sessions))
+            self.recovery_candidate_changed.emit(find_recoverable_session(sessions, allow_cli_agents=True))
 
     def on_history_select(self, current, previous):
         self.resume_history_btn.setEnabled(False)
@@ -185,7 +185,7 @@ class HistoryPanel(QWidget):
                 self.history_modes.setCurrentIndex(0)
             else:
                 self.show_history_view()
-            self.resume_history_btn.setEnabled(not self._is_busy() and can_resume_session(state))
+            self.resume_history_btn.setEnabled(not self._is_busy() and can_resume_session(state, allow_cli_agents=True))
         except Exception:
             self.history_views = None
             self.history_state = None

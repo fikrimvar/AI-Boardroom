@@ -1,6 +1,7 @@
 """Low-level atomic file persistence helpers."""
 import os
 import tempfile
+import time
 
 
 def atomic_write(path, content):
@@ -11,7 +12,14 @@ def atomic_write(path, content):
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        for attempt in range(8):
+            try:
+                os.replace(temporary, path)
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 7:
+                    raise
+                time.sleep(0.01 * (attempt + 1))
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
