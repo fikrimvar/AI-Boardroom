@@ -599,6 +599,76 @@ class TestWebApiCustomCliAndDirectKeys(unittest.TestCase):
                 self.assertEqual(r_bad_ho.json()["code"], "model_unavailable")
             wrapper.close()
 
+    def test_v251_team_presets_role_templates_simplified_cli_presets_and_discussion_options(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            exe = _make_fake_binary(tmp_path, name="fake-gemini-cli")
+            existing_gemini = _sample_profile(exe, slug="gemini")
+            stored_cfg = _base_cfg(custom_cli_agents=[existing_gemini], mode="free", paid_enabled=False)
+
+            app, wrapper = create_app(
+                token="tok-v251",
+                config_loader=lambda: deepcopy(stored_cfg),
+                config_saver=lambda new_cfg: stored_cfg.update(deepcopy(new_cfg)),
+                sessions_dir=tmp_path / "sessions",
+                prefs_file=tmp_path / "web_prefs.json",
+            )
+            headers = {"X-Boardroom-Token": "tok-v251", "Origin": "http://127.0.0.1:8765"}
+            with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+                r_get = client.get("/api/settings", headers=headers)
+                self.assertEqual(r_get.status_code, 200)
+                data = r_get.json()
+
+                # 1. Simplified CLI presets: only claude + custom-cli (no confusing gemini preset button)
+                preset_ids = [p["id"] for p in data["custom_cli_presets"]]
+                self.assertEqual(preset_ids, ["claude", "custom-cli"])
+                self.assertEqual([p["id"] for p in custom_cli.CUSTOM_CLI_PRESETS], ["claude", "custom-cli"])
+
+                # 2. Existing saved gemini profile remains intact & backward-compatible
+                saved_cli_ids = [c["id"] for c in data["custom_cli_agents"]]
+                self.assertEqual(saved_cli_ids, ["gemini"])
+
+                # 3. Ready team presets (4 presets) & paid presets NEVER auto-enable paid_enabled
+                team_presets = {p["key"]: p for p in data["team_presets"]}
+                self.assertEqual(list(team_presets.keys()), ["free", "economy", "technical", "expert"])
+                for pid in ("economy", "technical", "expert"):
+                    rp = team_presets[pid]["routing_patch"]
+                    self.assertEqual(rp["mode"], "paid")
+                    self.assertTrue(rp["paid_plan_only"])
+                    self.assertFalse(rp["paid_enabled"])
+                    self.assertFalse(rp["automatic_fallback"])
+                    self.assertFalse(rp["free_catalog_fallback"])
+                self.assertEqual(team_presets["free"]["routing_patch"]["mode"], "free")
+
+                # 4. 5 ready role templates & paid_plan_models list exposed for UI consistency
+                role_names = [r["name"] for r in data["role_templates"]]
+                self.assertEqual(role_names, ["Planlayıcı", "Mimar", "Eleştirmen", "Ürün-UX", "Güvenlik"])
+                self.assertEqual(data["paid_plan_models"], sorted(config.PAID_PLAN_MODELS))
+
+                # 5. Exact 4-field discussion_options contract persists cleanly across PUT -> GET
+                r_put = client.put(
+                    "/api/settings",
+                    headers=headers,
+                    json={
+                        "discussion_options": {
+                            "scale": "organization",
+                            "code": "short_example",
+                            "detail": "balanced",
+                            "output_limit": 16000,
+                        }
+                    },
+                )
+                self.assertEqual(r_put.status_code, 200)
+                opts = r_put.json()["discussion_options"]
+                self.assertEqual(opts["scale"], "organization")
+                self.assertEqual(opts["code"], "short_example")
+                self.assertEqual(opts["detail"], "balanced")
+                self.assertEqual(opts["output_limit"], 16000)
+
+                r_get2 = client.get("/api/settings", headers=headers)
+                self.assertEqual(r_get2.json()["discussion_options"], opts)
+            wrapper.close()
+
 
 if __name__ == "__main__":
     unittest.main()

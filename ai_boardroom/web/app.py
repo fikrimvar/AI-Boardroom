@@ -189,6 +189,82 @@ def _masked_custom_cli_agents(
     return out
 
 
+_ROLE_TEMPLATES: tuple[dict[str, str], ...] = (
+    {
+        "name": "Planlayıcı",
+        "role": "Ekip, süre ve çalışma ortamı kısıtlarına uyan en sade teknoloji yığınını, modül yapısını ve teslim sırasını öner.",
+    },
+    {
+        "name": "Mimar",
+        "role": "En basit çalışan mimariyi seç. Veri modeli, yetki, güvenlik, eşzamanlılık ve yedekleme risklerini somut çözümlerle ele al.",
+    },
+    {
+        "name": "Eleştirmen",
+        "role": "Planın varsayımlarını sorgula, somut riskleri, mantık açıklarını ve daha basit seçenekleri değerlendir.",
+    },
+    {
+        "name": "Ürün-UX",
+        "role": "Kullanıcı rolleri için akışları, durum geçişlerini, hata tepkilerini ve kritik senaryoların kabul testlerini netleştir.",
+    },
+    {
+        "name": "Güvenlik",
+        "role": "Kimlik doğrulama, veri gizliliği, yetki sınırları ve tedarik/komut güvenliği risklerini denetle.",
+    },
+)
+
+
+def _build_team_presets() -> list[dict[str, Any]]:
+    presets: list[dict[str, Any]] = [
+        {
+            "key": "free",
+            "label": "Ücretsiz Kadro",
+            "description": "Mimar · Eleştirmen · Ürün-UX (ücretsiz OpenRouter modelleri)",
+            "tier": "free",
+            "rounds": 2,
+            "personas": deepcopy(config.DEFAULT_CONFIG["personas"]),
+            "chair": {
+                "kind": "api",
+                "provider": "openrouter",
+                "model": config.OPENROUTER_MODELS[0],
+            },
+            "routing_patch": {
+                "mode": "free",
+                "paid_plan_only": False,
+                "paid_enabled": False,
+                "automatic_fallback": False,
+                "free_catalog_fallback": False,
+            },
+            "discussion_patch": {"scale": "individual", "code": "plan_only", "detail": "auto"},
+        }
+    ]
+    for key, spec in config.PLAN_TEAM_PRESETS.items():
+        personas = [
+            {**deepcopy(base), "provider": "openrouter", "model": model}
+            for base, model in zip(config.TECHNICAL_PLAN_PARTICIPANTS, spec["models"], strict=True)
+        ]
+        presets.append({
+            "key": key,
+            "label": spec["label"],
+            "description": f"Planlayıcı · Mimar · Ürün-UX → Başkan: {spec['chair']} (ücretli OpenRouter, açık onay gerekir)",
+            "tier": "paid",
+            "rounds": 2,
+            "personas": personas,
+            "chair": {"kind": "api", "provider": "openrouter", "model": spec["chair"]},
+            "routing_patch": {
+                "mode": "paid",
+                "paid_plan_only": True,
+                "paid_enabled": False,
+                "automatic_fallback": False,
+                "free_catalog_fallback": False,
+            },
+            "discussion_patch": {
+                **({"scale": spec["scale"]} if spec.get("scale") else {}),
+                "detail": "balanced",
+            },
+        })
+    return presets
+
+
 def _masked_settings_view(cfg: dict[str, Any], *, custom_cli_resolver=resolve_custom_cli_executable) -> dict[str, Any]:
     free_keys = cfg.get("api_keys") or {}
     paid_keys = cfg.get("paid_api_keys") or {}
@@ -204,6 +280,9 @@ def _masked_settings_view(cfg: dict[str, Any], *, custom_cli_resolver=resolve_cu
         "custom_providers": _masked_custom_providers(cfg),
         "custom_cli_agents": _masked_custom_cli_agents(cfg, executable_resolver=custom_cli_resolver),
         "custom_cli_presets": deepcopy(list(CUSTOM_CLI_PRESETS)),
+        "team_presets": _build_team_presets(),
+        "role_templates": deepcopy(list(_ROLE_TEMPLATES)),
+        "paid_plan_models": sorted(config.PAID_PLAN_MODELS),
         "api_keys_status": {
             p: {"has_key": bool((free_keys.get(p) or "").strip()), "masked": mask_api_key(free_keys.get(p))}
             for p in PROVIDERS

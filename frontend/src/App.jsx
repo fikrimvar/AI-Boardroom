@@ -25,6 +25,7 @@ export default function App() {
     }
   });
   const consoleClearedUpToRef = useRef(0);
+  const settingsSeqRef = useRef(0);
 
   const setTheme = useCallback((nextTheme) => {
     setThemeState(nextTheme);
@@ -51,7 +52,33 @@ export default function App() {
   const [extraRoundOpen, setExtraRoundOpen] = useState(false);
   const [handoffModal, setHandoffModal] = useState({ open: false, sessionId: null, preview: null });
   const [launchingHandoff, setLaunchingHandoff] = useState(false);
+  const [settingsDirty, setSettingsDirty] = useState(false);
   const [toast, setToast] = useState(null);
+  const activePageRef = useRef(activePage);
+  const settingsDirtyRef = useRef(settingsDirty);
+
+  useEffect(() => {
+    activePageRef.current = activePage;
+  }, [activePage]);
+
+  useEffect(() => {
+    settingsDirtyRef.current = settingsDirty;
+  }, [settingsDirty]);
+
+  const guardUnsavedSettings = useCallback(
+    (action, { resetDirty = true } = {}) => {
+      if (activePage === 'settings' && settingsDirty) {
+        if (!window.confirm('Kurul ve Ayarlar sayfasında kaydedilmemiş değişiklikler var. Kaydetmeden devam etmek istiyor musunuz?')) {
+          return;
+        }
+        if (resetDirty) {
+          setSettingsDirty(false);
+        }
+      }
+      action();
+    },
+    [activePage, settingsDirty]
+  );
 
   const notify = useCallback((text, tone = 'info') => {
     setToast({ text, tone });
@@ -221,8 +248,12 @@ export default function App() {
           refreshStatus();
           refreshSessions();
           setPlanViewSource('active');
-          setActivePage('plan');
-          notify('Uygulama planı hazırlandı — inceleyip karar verebilirsiniz.', 'success');
+          if (activePageRef.current === 'settings' && settingsDirtyRef.current) {
+            notify('Uygulama planı hazırlandı — ayarlarınızı kaydettikten sonra Plan sekmesinden inceleyebilirsiniz.', 'success');
+          } else {
+            setActivePage('plan');
+            notify('Uygulama planı hazırlandı — inceleyip karar verebilirsiniz.', 'success');
+          }
         } else if (type === 'error' && data.message) {
           setActiveAttempt(null);
           pushActivity(`Hata: ${data.message}`);
@@ -248,6 +279,7 @@ export default function App() {
       setRecoveryCandidate(null);
       setActivityEvents([]);
       setNewSessionOpen(false);
+      setSettingsDirty(false);
       setActivePage('discussion');
       pushActivity('Yeni müzakere oturumu başlatıldı');
     } catch (err) {
@@ -514,8 +546,10 @@ export default function App() {
   };
 
   const handleSaveSettings = async (payload) => {
+    settingsSeqRef.current += 1;
     try {
       const updated = await apiRequest('/api/settings', { method: 'PUT', body: payload });
+      settingsSeqRef.current += 1;
       setSettings(updated);
       notify('Ayarlar kalıcı olarak kaydedildi.', 'success');
       return updated;
@@ -526,9 +560,14 @@ export default function App() {
   };
 
   const handleVerifyCustomCliAgent = async (payload) => {
+    const startSeq = settingsSeqRef.current;
     try {
       const res = await apiRequest('/api/custom-cli-agents/verify', { method: 'POST', body: payload });
-      if (res?.settings) setSettings(res.settings);
+      if (res?.settings && settingsSeqRef.current === startSeq) {
+        setSettings((prev) =>
+          prev ? { ...prev, custom_cli_agents: res.settings.custom_cli_agents } : res.settings
+        );
+      }
       refreshAgents(false);
       notify('Özel CLI ajanı salt okunur kanarya ve bağlantı testinden geçti.', 'success');
       return res;
@@ -571,8 +610,11 @@ export default function App() {
     <div className="h-screen w-screen flex bg-surface text-on-surface overflow-hidden">
       <Sidebar
         activePage={activePage}
-        onNavigate={setActivePage}
-        onNewSession={() => setNewSessionOpen(true)}
+        onNavigate={(page) => {
+          if (page === activePage) return;
+          guardUnsavedSettings(() => setActivePage(page));
+        }}
+        onNewSession={() => guardUnsavedSettings(() => setNewSessionOpen(true), { resetDirty: false })}
         hasPlan={hasPlan}
         fallbackEnabled={Boolean(settings?.routing?.automatic_fallback)}
         cleanupBlocked={Boolean(statusSnap?.cleanup_blocked)}
@@ -644,6 +686,7 @@ export default function App() {
             onScanCustomProviderModels={handleScanCustomProviderModels}
             onVerifyCustomCliAgent={handleVerifyCustomCliAgent}
             onSaveSettings={handleSaveSettings}
+            onDirtyChange={setSettingsDirty}
             busy={busy}
           />
         )}
@@ -677,11 +720,13 @@ export default function App() {
             {toast.tone === 'error' && (
               <button
                 type="button"
-                onClick={() => {
-                  setUsageTab('console');
-                  setActivePage('usage');
-                  setToast(null);
-                }}
+                onClick={() =>
+                  guardUnsavedSettings(() => {
+                    setUsageTab('console');
+                    setActivePage('usage');
+                    setToast(null);
+                  })
+                }
                 className="shrink-0 underline text-[12px] font-semibold"
               >
                 Konsolu Aç

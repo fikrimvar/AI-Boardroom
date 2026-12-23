@@ -15,9 +15,9 @@ export default function NewSessionModal({
   const [mode, setMode] = useState(settings?.routing?.mode || 'free');
   const [allowPaid, setAllowPaid] = useState(false);
   const [allowCustomRemote, setAllowCustomRemote] = useState(false);
-  const [scale, setScale] = useState(settings?.discussion_options?.project_scale || 'individual');
-  const [codePolicy, setCodePolicy] = useState(settings?.discussion_options?.code_policy || 'none');
-  const [planDetail, setPlanDetail] = useState(settings?.discussion_options?.plan_detail || 'auto');
+  const [scale, setScale] = useState(settings?.discussion_options?.scale || 'individual');
+  const [codePolicy, setCodePolicy] = useState(settings?.discussion_options?.code || 'plan_only');
+  const [planDetail, setPlanDetail] = useState(settings?.discussion_options?.detail || 'auto');
 
   useEffect(() => {
     if (!open) return;
@@ -26,9 +26,9 @@ export default function NewSessionModal({
     setAllowCustomRemote(false);
     setRounds(settings?.rounds || 2);
     setMode(settings?.routing?.mode || 'free');
-    setScale(settings?.discussion_options?.project_scale || 'individual');
-    setCodePolicy(settings?.discussion_options?.code_policy || 'none');
-    setPlanDetail(settings?.discussion_options?.plan_detail || 'auto');
+    setScale(settings?.discussion_options?.scale || 'individual');
+    setCodePolicy(settings?.discussion_options?.code || 'plan_only');
+    setPlanDetail(settings?.discussion_options?.detail || 'auto');
   }, [open, settings]);
 
   const personas = settings?.personas || [];
@@ -71,9 +71,10 @@ export default function NewSessionModal({
       allow_custom_remote: needsRemoteCustomConsent && allowCustomRemote,
       allow_fallback: false,
       discussion_options: {
-        project_scale: scale,
-        code_policy: codePolicy,
-        plan_detail: planDetail,
+        scale,
+        code: codePolicy,
+        detail: planDetail,
+        output_limit: Number(settings?.discussion_options?.output_limit || 0),
       },
     });
   };
@@ -142,7 +143,7 @@ export default function NewSessionModal({
           >
             <option value="individual">Bireysel</option>
             <option value="small_team">Küçük Ekip</option>
-            <option value="production">Üretim</option>
+            <option value="organization">Kurumsal</option>
           </select>
         </div>
         <div>
@@ -152,8 +153,8 @@ export default function NewSessionModal({
             onChange={(e) => setCodePolicy(e.target.value)}
             className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-2.5 text-body-sm"
           >
-            <option value="none">Kod yazma (plan)</option>
-            <option value="snippet">Kısa örnek izinli</option>
+            <option value="plan_only">Yalnızca plan</option>
+            <option value="short_example">Gerekirse kısa örnek</option>
           </select>
         </div>
         <div>
@@ -164,7 +165,8 @@ export default function NewSessionModal({
             className="w-full h-9 rounded border border-outline-variant bg-surface-container-lowest px-2.5 text-body-sm"
           >
             <option value="auto">Otomatik</option>
-            <option value="compact">Özlü</option>
+            <option value="short">Kısa</option>
+            <option value="balanced">Dengeli</option>
             <option value="detailed">Ayrıntılı</option>
           </select>
         </div>
